@@ -5,13 +5,14 @@ import sys
 import types
 import unittest
 from datetime import datetime, timezone
+from typing import ClassVar
 from unittest.mock import patch
 
 from autohedge import ResearchConfig, workers
 
 
 class FakeAgent:
-    instances = []
+    instances: ClassVar[list] = []
 
     def __init__(self, **kwargs):
         self.kwargs = kwargs

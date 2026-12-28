@@ -50,7 +50,7 @@ class AutoHedge:
             output = self.provider.analyze(task)
         except ResearchError:
             raise
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - shield SDK error bodies
             # Provider errors can contain credentials or request bodies.
             logger.error("Research failed (%s)", type(exc).__name__)
             raise ResearchError("Research provider failed") from None

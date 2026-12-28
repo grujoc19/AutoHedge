@@ -71,9 +71,11 @@ class FailureTests(unittest.TestCase):
         self.provider.analyze.side_effect = TimeoutError(
             "sensitive body"
         )
-        with self.assertLogs("autohedge.main", level="ERROR") as logs:
-            with self.assertRaises(ResearchError) as error:
-                self.system.run("test")
+        with (
+            self.assertLogs("autohedge.main", level="ERROR") as logs,
+            self.assertRaises(ResearchError) as error,
+        ):
+            self.system.run("test")
         self.provider.analyze.assert_called_once_with("test")
         self.assertNotIn("sensitive body", str(error.exception))
         self.assertNotIn("sensitive body", str(logs.output))

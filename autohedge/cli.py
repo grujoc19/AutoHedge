@@ -4,22 +4,21 @@ AutoHedge CLI — welcome screen and interactive REPL.
 
 import argparse
 import sys
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
+from rich import box
+from rich.columns import Columns
 from rich.console import Console
 from rich.panel import Panel
 from rich.text import Text
-from rich.columns import Columns
-from rich import box
 
 from autohedge import AutoHedge, ResearchError
 
 try:
-    from importlib.metadata import version as _version
-
-    VERSION = _version("autohedge")
-except Exception:
-    VERSION = "0.1.2"
+    VERSION = version("autohedge")
+except PackageNotFoundError:
+    VERSION = "development"
 
 console = Console()
 
@@ -50,7 +49,7 @@ def _get_recent_tasks() -> list[str]:
         return [
             ln.strip() for ln in lines[-MAX_RECENT:] if ln.strip()
         ]
-    except Exception:
+    except (OSError, UnicodeError):
         return []
 
 
@@ -62,8 +61,8 @@ def _append_recent(task: str) -> None:
             recent.remove(task)
         recent.append(task)
         RECENT_FILE.write_text("\n".join(recent[-MAX_RECENT:]))
-    except Exception:
-        pass
+    except (OSError, UnicodeError):
+        return
 
 
 def _welcome() -> None:

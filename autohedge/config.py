@@ -5,7 +5,6 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-
 MODEL_ROLES = ("director", "sentiment", "quant", "risk", "execution")
 
 
@@ -20,7 +19,7 @@ class ResearchConfig:
 
     def __post_init__(self) -> None:
         if not isinstance(self.enable_exa, bool):
-            raise ValueError("enable_exa must be a boolean")
+            raise TypeError("enable_exa must be a boolean")
         for role in MODEL_ROLES:
             model = getattr(self, role)
             # LiteLLM model IDs, including provider/model and Ollama tags.
