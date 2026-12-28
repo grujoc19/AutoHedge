@@ -65,9 +65,15 @@ Legacy signing helpers remain callable directly outside this workflow.
 
 ### Offline verification
 
+Run the checks in the activated project environment before pushing or
+merging. This fork runs tests locally or in the development container.
+It ships no GitHub Actions workflows, including scheduled jobs, automatic
+release publishing and PR automation. Keep Python dependency updates
+enabled through Dependabot. Adding new workflows can start hosted runners
+again if Actions is enabled in the repository settings.
+
 ```bash
-python -m unittest discover -s tests -v
-python -m unittest discover -s tests/integration -v
+./scripts/check.sh
 ```
 
 Unit tests run with the standard library. Integration tests require the

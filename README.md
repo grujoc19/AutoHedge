@@ -16,8 +16,7 @@ Use Python 3.10+ from the root of this checkout. Install this fork locally.
 python -m venv .venv
 source .venv/bin/activate
 python -m pip install -e .
-python -m unittest discover -s tests -v
-python -m unittest discover -s tests/integration -v
+./scripts/check.sh
 ```
 
 For interactive research, configure a provider in your environment or a
@@ -37,11 +36,11 @@ settings, offline checks, limitations and the phased architecture.
 
 ## Contributing
 
-Contributions are welcome. See [Contributing Guidelines](CONTRIBUTING.md) for details.
+Run checks locally before pushing. This fork has no automated GitHub Actions checks.
 
 1. Fork the repository
 2. Create a feature branch (`git checkout -b feature/AmazingFeature`)
-3. Commit changes (`git commit -m 'Add some AmazingFeature'`)
+3. Run `./scripts/check.sh` and commit changes (`git commit -m 'Add some AmazingFeature'`)
 4. Push to the branch (`git push origin feature/AmazingFeature`)
 5. Open a Pull Request
 
