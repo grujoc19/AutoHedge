@@ -193,6 +193,7 @@ Examples:
   autohedge help         Show this help
   autohedge --help       Show this help
   autohedge --version    Show version
+  autohedge news --help  Collect or inspect RSS and Atom news
 """,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -213,6 +214,10 @@ Examples:
 
 def main() -> None:
     """Entry point for the AutoHedge CLI."""
+    if sys.argv[1:2] == ["news"]:
+        from autohedge.news.collector import main as news_main
+
+        sys.exit(news_main(sys.argv[2:]))
     parser = _build_parser()
     # Treat bare "help" as --help (e.g. "autohedge help")
     if len(sys.argv) == 2 and sys.argv[1].lower() == "help":

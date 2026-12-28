@@ -43,6 +43,20 @@ settings, offline checks, limitations and the phased architecture.
 
 ---
 
+## Collect public news
+
+The collector reads RSS and Atom feeds into a local SQLite database. It
+runs independently of models, research prompts and wallet tools.
+
+```bash
+autohedge news --feed fed --feed coindesk
+autohedge news --latest 5
+autohedge news --watch 300
+```
+
+The last command polls until interrupted. See [news collection](DEVELOPMENT.md#phase-2-news-collection)
+for feed selection, network requirements, replay and limitations.
+
 ## Contributing
 
 Run checks locally before pushing. This fork has no automated GitHub Actions checks.

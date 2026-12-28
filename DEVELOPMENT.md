@@ -188,13 +188,85 @@ and LiteLLM routing with simulated completions and intercept Ollama HTTP.
 They verify message isolation, timeouts, failures and tool boundaries.
 They do not demonstrate provider availability, strategy returns or fills.
 
-### Prioritized work
+## Phase 2 news collection
+
+Install the checkout again after updating to pick up `defusedxml`. Run
+`autohedge news` for one pass, or `autohedge news --watch 300` for a foreground
+process with a five-minute pause between passes. Stop with Ctrl+C. Repeat
+`--feed NAME` to choose a subset. Collection and local inspection use no
+model keys. Respect each publisher's terms and request limits.
+
+| Name | HTTPS destination | Selection |
+| --- | --- | --- |
+| `coindesk` | `www.coindesk.com` | Default |
+| `blockbeats` | `api.theblockbeats.news` | Default |
+| `fed` | `www.federalreserve.gov` | Default |
+| `ethereum` | `blog.ethereum.org` | Default |
+| `sec` | `www.sec.gov` | Explicit opt-in |
+
+For the SEC provide an identifying `AUTOHEDGE_SEC_USER_AGENT` with a
+contact email in the environment, then use `autohedge news --feed sec`.
+Only the SEC request receives this value. The Block is deferred until feed
+access and reuse terms have been checked. The configured publisher URLs
+need a live check where these domains are reachable.
+
+### Collection behavior
+
+- Each pass makes at most one GET per selected feed with a 15-second
+  network inactivity timeout. Requests use identity encoding, no redirects
+  and a 2 MiB response limit. The collector does not visit article URLs.
+  It rejects DTDs and parses inline markup as text.
+- Each checked feed emits one JSON line with the check time and result.
+  Successful snapshots report new rows, duplicates, skipped entries and
+  the newest usable publication time. A one-shot pass exits 1 if any feed
+  failed. Other feeds still run. Watch mode requires a pause of at least
+  60 seconds and honors Retry-After for HTTP 429 and 503 in the current
+  process. The fallback delay for these statuses is five minutes.
+- The collector supports RSS 2.0 and Atom. Items require a title and an
+  explicit, timezone-aware publication timestamp no later than receipt.
+  An Atom update time alone cannot establish publication. A feed with no
+  usable items reports an error. Complete snapshots save ETag and
+  Last-Modified with the rows for conditional requests after restarts.
+- Deduplication uses the article URL across feeds, stripping fragments,
+  UTM, gclid and fbclid. GUIDs are scoped to a feed. Without either field
+  the key derives from feed, publication time and title. The first stored
+  copy wins. Revisions and syndicated copies with unrelated URLs and IDs
+  require separate handling.
+
+### Local inspection and research
+
+The default path is `.autohedge/news.sqlite3` relative to the working
+directory. Set `AUTOHEDGE_NEWS_DB` or pass `--db PATH` for a persistent
+location. Run `autohedge news --latest 10` to print the most recent rows
+without making network requests. Choose one database path for the
+collector and readers. There is no automatic expiration.
+
+```python
+from datetime import datetime, timezone
+from pathlib import Path
+from autohedge.news import NewsStore
+
+store = NewsStore(Path(".autohedge/news.sqlite3"))
+cutoff = datetime.now(timezone.utc)
+items = store.recent(limit=10, as_of=cutoff)
+sources = [item.as_source() for item in items]
+```
+
+A replay sees only rows both published and received at or before the
+cutoff. First-run backfills are unavailable before their local receipt.
+`as_source()` carries the stable ID, feed name, title, summary and UTC
+times into the structured research API. A separate call to
+`run_structured` sends this evidence to the selected models and may incur
+charges. Selection, freshness and the correctness of news claims remain
+the caller's responsibility.
+
+## Prioritized work
 
 1. **Phase 1 verification** — compare estimates with actual provider
    invoices before relying on budgets in continuous operation.
-2. **Phase 2 next** — normalize RSS, Binance and DEX Screener events into durable
-   storage. Deduplicate, detect stale feeds and replay only data available
-   at the decision timestamp.
+2. **Phase 2 next** — verify the public feeds with live access. Add
+   Binance WebSocket ingestion, stale data monitoring and DEX Screener
+   snapshots as independent, replayable data sources.
 3. **Phases 3–4** — run local anomaly detection before optional interpretation.
    Keep transfers, swaps and pool liquidity events distinct.
 4. **Phase 5** — aggregate evidence into expiring signals with invalidation
