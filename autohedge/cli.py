@@ -12,13 +12,7 @@ from rich.text import Text
 from rich.columns import Columns
 from rich import box
 
-from autohedge.env_loader import load_env, require_openai_key
-
-load_env()
-if not require_openai_key():
-    Console().print(
-        "[yellow]Warning: OPENAI_API_KEY not set. Set it in .env or export it.[/]"
-    )
+from autohedge import AutoHedge, ResearchError
 
 try:
     from importlib.metadata import version as _version
@@ -170,20 +164,18 @@ def run_repl() -> None:
         task = line
         _append_recent(task)
         try:
-            from autohedge import AutoHedge
-
             system = AutoHedge()
             console.print("[dim]Running...[/]")
             result = system.run(task=task)
             console.print(
                 Panel(
-                    str(result)[:2000],
+                    Text(str(result)[:2000]),
                     title="Result",
                     border_style="green",
                 )
             )
-        except Exception as e:
-            console.print(f"[red]Error: {e}[/]")
+        except (ValueError, ResearchError) as exc:
+            console.print(Text(f"Error: {exc}", style="red"))
 
 
 def _build_parser() -> argparse.ArgumentParser:

@@ -27,7 +27,7 @@ autohedge = "autohedge.cli:main"
 [tool.poetry.dependencies]
 python = "^3.10"
 rich = "*"
-swarms = "*"
+swarms = ">=18.0.1,<19"
 pydantic = "*"
 loguru = "*"
 swarm-models = "*"

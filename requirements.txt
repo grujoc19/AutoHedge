@@ -1,4 +1,4 @@
-swarms
+swarms>=18.0.1,<19
 pydantic
 loguru
 swarm-models

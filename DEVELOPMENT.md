@@ -5,23 +5,96 @@ AI-generated analysis, not executed brokerage/chain transactions. Although
 Solana signing helpers exist in `autohedge/tools/ultra_tools.py`, they are NOT
 attached to the main agents. Do not put real wallet credentials into the repo.
 
-## Initial setup
+## Phase 1 foundation
 
-Use Python 3.10+ and a virtual environment. Install project dependencies with
-`pip install -e .`. Copy `.env.example` to `.env` and provide
-`OPENAI_API_KEY` for model access and `EXA_API_KEY` for Exa web search.
-`JUPITER_API_KEY` is needed only when using standalone Jupiter helpers.
-For research, leave `SOLANA_PRIVATE_KEY` empty.
+PR #1 (merged as `9027880`) moved agent construction and timestamps into
+each analysis cycle. The previous `AutoHedge` object still returned a
+cumulative conversation. Each call now returns only its own messages.
+`conversation` holds the most recent successful result and is cleared
+when another call starts. Use one instance per concurrent caller.
 
-## Test the agent lifecycle without external services
+`AutoHedge.run(task)` calls a `ResearchProvider.analyze(task)` once. The
+default `SwarmsProvider` builds fresh agents, delegates model routing to
+Swarms' LiteLLM backend and requests final text. This preserves the
+existing prompts and handoffs without a second completions client.
+The legacy list, dict and string output paths still use Swarms Conversation.
+Only the research interface is replaceable today.
+
+```python
+from autohedge import AutoHedge, ResearchConfig, SwarmsProvider
+
+config = ResearchConfig(sentiment="ollama_chat/llama3.1")
+system = AutoHedge(provider=SwarmsProvider(config))
+```
+
+### Configuration
+
+Install this checkout with `python -m pip install -e .`. The default
+constructor loads `.env` without replacing exported values, then reads
+settings once. An injected provider owns its configuration. Set credentials
+in the process when injecting one. Keep secrets out of Git and prompts.
+
+| Provider | Example LiteLLM ID | Configuration |
+| --- | --- | --- |
+| OpenAI | `gpt-4.1` | `OPENAI_API_KEY` |
+| Anthropic | `anthropic/claude-sonnet-4-20250514` | `ANTHROPIC_API_KEY` |
+| Gemini | `gemini/gemini-2.5-flash` | `GEMINI_API_KEY` |
+| DeepSeek | `deepseek/deepseek-chat` | `DEEPSEEK_API_KEY` |
+| Ollama | `ollama_chat/llama3.1` | Running server, optional `OLLAMA_API_BASE` |
+
+`AUTOHEDGE_MODEL_<ROLE>` overrides `AUTOHEDGE_MODEL`, which overrides
+built-in defaults. Roles are DIRECTOR, SENTIMENT, QUANT, RISK and
+EXECUTION. Defaults are `gpt-4.1` except SENTIMENT (`gpt-4o-mini`).
+Set the global model for an all-local team and remove cloud overrides.
+Empty IDs are errors. IDs are syntax checked. Availability, credentials
+and tool support depend on the provider. Use a tool-capable director for
+handoffs. Other LiteLLM provider/model identifiers follow the same route.
+Set `AUTOHEDGE_ENABLE_EXA=true` and `EXA_API_KEY` to allow paid web
+search for sentiment only. Exa sends search queries externally.
+
+Swarms chooses process-wide settings on first import. The factory defaults
+to LiteLLM, telemetry off and Swarms logging off to avoid verbose provider
+tracebacks. Pre-existing settings and imports take precedence.
+Each agent uses one loop, a 60-second model request timeout, zero configured
+model retries and one tool attempt. A cycle can involve multiple agents.
+These settings are neither a wall-clock deadline nor a spending limit.
+Provider exceptions and empty results fail the cycle with `ResearchError`.
+Text, including tool errors, remains unverified. No output is a trade signal.
+The default tool registry exposes only token search and price lookup.
+Legacy signing helpers remain callable directly outside this workflow.
+
+### Offline verification
 
 ```bash
 python -m unittest discover -s tests -v
+python -m unittest discover -s tests/integration -v
 ```
 
-The lifecycle regression tests stub the Swarms agent, need no API credentials
-and never sign or send transactions. They verify the per-cycle agent factory
-and current timestamp. They do not prove market performance or live trading.
+Unit tests run with the standard library. Integration tests require the
+installed project. They block socket connections, exercise real Swarms
+and LiteLLM routing with simulated completions and intercept Ollama HTTP.
+They verify message isolation, timeouts, failures and tool boundaries.
+They do not demonstrate provider availability, strategy returns or fills.
+
+### Prioritized work
+
+1. **Phase 1 next** — validate a versioned analysis envelope with source
+   IDs, observed and received times in UTC, uncertainty and explicit failure
+   states. Count usage per agent including handoffs, enforce daily/monthly
+   ceilings before requests and cache by model, prompt and input versions.
+2. **Phase 2** — normalize RSS, Binance and DEX Screener events into durable
+   storage. Deduplicate, detect stale feeds and replay only data available
+   at the decision timestamp.
+3. **Phases 3–4** — run local anomaly detection before optional interpretation.
+   Keep transfers, swaps and pool liquidity events distinct.
+4. **Phase 5** — aggregate evidence into expiring signals with invalidation
+   conditions. Default to NO TRADE on missing or conflicting evidence.
+5. **Phase 6** — gate every simulated order with independent deterministic
+   limits, freshness and token checks, idempotency and a kill switch.
+   Model fees, slippage and latency. Compare walk-forward out-of-sample
+   results with simple rules and buy-and-hold.
+6. **Phase 7** — add operational monitoring, alerts and deployment.
+   Live execution requires a separate security review and explicit activation.
 
 ## Development safety requirements
 

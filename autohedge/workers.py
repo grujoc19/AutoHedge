@@ -1,12 +1,10 @@
-"""
-AutoHedge workers: Pydantic output models and agents for thesis
-generation, risk assessment, execution, and quantitative analysis.
-"""
+"""Build an isolated Swarms research team for one request."""
 
+import os
 from datetime import datetime, timezone
+from typing import TYPE_CHECKING
 
-from swarms import Agent
-
+from autohedge.config import ResearchConfig
 from autohedge.prompts import (
     DIRECTOR_PROMPT,
     EXECUTION_PROMPT,
@@ -14,87 +12,87 @@ from autohedge.prompts import (
     RISK_PROMPT,
     SENTIMENT_PROMPT,
 )
-from autohedge.tools.exa_search_tool import exa_search
 
-def build_director_agent(now: datetime | None = None) -> Agent:
-    """Create fresh, isolated agents for each analysis cycle.
+if TYPE_CHECKING:
+    from swarms import Agent
 
-    Module-level agent singletons retain short-term memory across cycles.
-    The timestamp is evaluated at call time, never at module import.
-    """
-    current_time = now if now is not None else datetime.now(timezone.utc)
+
+def build_director_agent(
+    now: datetime | None = None,
+    *,
+    config: ResearchConfig | None = None,
+) -> "Agent":
+    """Never reuse an agent or its short-term memory across cycles."""
+    # Swarms chooses its backend and logging policy at import time.
+    os.environ.setdefault("SWARMS_LLM_BACKEND", "litellm")
+    os.environ.setdefault("SWARMS_GLOBAL_LOGGER_ON", "False")
+    os.environ.setdefault("SWARMS_TELEMETRY_OFF", "true")
+    from swarms import Agent
+
+    config = config or ResearchConfig.from_env()
+    current_time = (
+        now if now is not None else datetime.now(timezone.utc)
+    )
     suffix = (
-        "\n\nCurrent date and time (use this as now): "
+        "\n\nResearch only. Never place, sign or claim to execute orders. "
+        "Flag missing evidence and uncertainty.\n"
+        "Current date and time (use this as now): "
         + current_time.strftime("%A, %B %d, %Y at %H:%M %Z").strip()
     )
 
-    sentiment_agent = Agent(
-        agent_name="Sentiment-Agent",
-        system_prompt=SENTIMENT_PROMPT + suffix,
-        model_name="gpt-4o-mini",
-        verbose=True,
-        max_loops=1,
-        tools=[exa_search],
-    )
+    def agent(name: str, prompt: str, model: str, **kwargs) -> Agent:
+        return Agent(
+            agent_name=name,
+            system_prompt=prompt.strip() + suffix,
+            model_name=model,
+            max_loops=1,
+            retry_attempts=0,
+            tool_retry_attempts=1,
+            llm_args={"timeout": 60},
+            output_type="final",
+            print_on=False,
+            verbose=False,
+            **kwargs,
+        )
 
-    risk_agent = Agent(
-        agent_name="Risk-Manager",
-        system_prompt=RISK_PROMPT.strip()
-        + "\n\nWhen you receive a message, it will contain:\nStock, Thesis, Quant Analysis.\n\nProvide risk assessment including:\n1. Recommended position size\n2. Maximum drawdown risk\n3. Market risk exposure\n4. Overall risk score"
-        + suffix,
-        model_name="gpt-4.1",
-        output_type="str",
-        max_loops=1,
-        verbose=True,
+    tools = []
+    if config.enable_exa:
+        from autohedge.tools.exa_search_tool import exa_search
+
+        tools.append(exa_search)
+
+    sentiment = agent(
+        "Sentiment-Agent",
+        SENTIMENT_PROMPT,
+        config.sentiment,
+        tools=tools,
+    )
+    risk = agent(
+        "Risk-Manager",
+        RISK_PROMPT
+        + "\nGiven a stock, thesis and quant analysis, assess position "
+        "size, drawdown, market exposure and overall risk.",
+        config.risk,
         context_length=16000,
     )
-
-    execution_agent = Agent(
-        agent_name="Execution-Agent",
-        system_prompt=EXECUTION_PROMPT.strip()
-        + "\n\nWhen you receive a message, it will contain:\nStock, Thesis, Risk Assessment.\n\nGenerate trade order including:\n1. Order type (market/limit)\n2. Quantity\n3. Entry price\n4. Stop loss\n5. Take profit\n6. Time in force"
-        + suffix,
-        model_name="gpt-4.1",
-        output_type="str",
-        max_loops=1,
-        verbose=True,
+    execution = agent(
+        "Execution-Agent",
+        EXECUTION_PROMPT,
+        config.execution,
         context_length=16000,
     )
-
-    quant_agent = Agent(
-        agent_name="Quant-Analyst",
-        system_prompt=QUANT_PROMPT.strip()
-        + "\n\nWhen you receive a message, it will contain:\nStock and Thesis from your Director.\n\nGenerate quantitative analysis with: ticker, technical_score (0-1), volume_score (0-1), trend_strength (0-1), volatility, probability_score (0-1), key_levels (support, resistance, pivot)."
-        + suffix,
-        model_name="gpt-4.1",
-        output_type="str",
-        max_loops=1,
-        verbose=True,
+    quant = agent(
+        "Quant-Analyst",
+        QUANT_PROMPT
+        + "\nGiven a stock and thesis, report ticker, technical, volume "
+        "and probability scores (0-1), trend strength, volatility and "
+        "key levels (support, resistance, pivot).",
+        config.quant,
         context_length=16000,
     )
-
-
-    ALL_AGENTS = [
-        sentiment_agent,
-        risk_agent,
-        execution_agent,
-        quant_agent,
-    ]
-
-
-    director_agent = Agent(
-        agent_name="Trading-Director",
-        system_prompt=DIRECTOR_PROMPT + suffix,
-        model_name="gpt-4.1",
-        max_loops=1,
-        handoffs=ALL_AGENTS,
+    return agent(
+        "Trading-Director",
+        DIRECTOR_PROMPT,
+        config.director,
+        handoffs=[sentiment, risk, execution, quant],
     )
-
-    return director_agent
-
-
-if __name__ == "__main__":
-    output = build_director_agent().run(
-        "Analyze the stock market and provide a thesis on the overall market position and expected trends."
-    )
-    print(output)

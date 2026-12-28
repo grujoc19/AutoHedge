@@ -1,7 +1,17 @@
-from autohedge.env_loader import load_env
+"""AutoHedge research API."""
 
-load_env()
-
+from autohedge.config import ResearchConfig
 from autohedge.main import AutoHedge
+from autohedge.providers import (
+    ResearchError,
+    ResearchProvider,
+    SwarmsProvider,
+)
 
-__all__ = ["AutoHedge"]
+__all__ = [
+    "AutoHedge",
+    "ResearchConfig",
+    "ResearchError",
+    "ResearchProvider",
+    "SwarmsProvider",
+]

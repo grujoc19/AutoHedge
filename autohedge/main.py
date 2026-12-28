@@ -1,63 +1,71 @@
+import logging
 from pathlib import Path
 
-from loguru import logger
-from swarms import Conversation
+from autohedge.config import ResearchConfig
+from autohedge.providers import (
+    ResearchError,
+    ResearchProvider,
+    SwarmsProvider,
+)
 
-from autohedge.workers import build_director_agent
+logger = logging.getLogger(__name__)
 
 
 class AutoHedge:
-    """
-    Main trading system that coordinates all agents and manages the trading cycle.
-    Tickers to analyze are derived from the task by the director (no predefined list).
-    """
+    """Coordinate independent research requests. No order execution."""
 
     def __init__(
         self,
         name: str = "autohedge",
-        description: str = "fully autonomous hedgefund",
+        description: str = "Market research",
         output_dir: str = "outputs",
-        output_file_path: str = None,
+        output_file_path: str | None = None,
         output_type: str = "list",
+        *,
+        provider: ResearchProvider | None = None,
     ):
         self.name = name
         self.description = description
         self.output_type = output_type
         self.output_file_path = output_file_path
         self.output_dir = Path(output_dir)
-        self.output_dir.mkdir(exist_ok=True)
+        self.output_dir.mkdir(parents=True, exist_ok=True)
 
-        logger.info("Initializing Automated Trading System")
-        self.conversation = Conversation(time_enabled=True)
+        if provider is None:
+            from autohedge.env_loader import load_env
+
+            load_env()
+            provider = SwarmsProvider(ResearchConfig.from_env())
+        self.provider = provider
+        self.conversation = None
 
     def run(self, task: str, *args, **kwargs):
-        """
-        Execute one complete trading cycle for all stocks.
+        """Return only this cycle's user and director messages."""
+        self.conversation = None
+        if not isinstance(task, str) or not task.strip():
+            raise ValueError("A non-empty research task is required")
 
-        Args:
-            task (str): The task to be executed.
-            *args: Variable length argument list.
-            **kwargs: Arbitrary keyword arguments.
-
-        Returns:
-            List: List of logs for each stock.
-        """
-        logger.info("Starting trading cycle")
-        self.conversation.add(role="user", content=f"Task: {task}")
-
+        logger.info("Starting research cycle")
         try:
-            output = build_director_agent().run(task=task)
-            self.conversation.add(role="director", content=output)
-
-            if self.output_type == "list":
-                return self.conversation.return_messages_as_list()
-            if self.output_type == "dict":
-                return (
-                    self.conversation.return_messages_as_dictionary()
-                )
-            if self.output_type == "str":
-                return self.conversation.return_history_as_string()
-            return self.conversation.return_messages_as_list()
-        except Exception as e:
-            logger.error(f"Error in trading cycle: {str(e)}")
+            output = self.provider.analyze(task)
+        except ResearchError:
             raise
+        except Exception as exc:
+            # Provider errors can contain credentials or request bodies.
+            logger.error("Research failed (%s)", type(exc).__name__)
+            raise ResearchError("Research provider failed") from None
+
+        if not isinstance(output, str) or not output.strip():
+            raise ResearchError("Empty or invalid research response")
+
+        from swarms import Conversation
+
+        conversation = Conversation(time_enabled=True)
+        conversation.add(role="user", content=f"Task: {task}")
+        conversation.add(role="director", content=output)
+        self.conversation = conversation
+        if self.output_type == "dict":
+            return conversation.return_messages_as_dictionary()
+        if self.output_type == "str":
+            return conversation.return_history_as_string()
+        return conversation.return_messages_as_list()

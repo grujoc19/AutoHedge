@@ -25,8 +25,3 @@ def load_env() -> None:
         load_dotenv(env_path, override=False)
     else:
         load_dotenv()
-
-
-def require_openai_key() -> bool:
-    """Return True if OPENAI_API_KEY is set (required for swarms gpt-4.x)."""
-    return bool(os.getenv("OPENAI_API_KEY"))
