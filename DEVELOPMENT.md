@@ -63,6 +63,44 @@ Text, including tool errors, remains unverified. No output is a trade signal.
 The default tool registry exposes only token search and price lookup.
 Legacy signing helpers remain callable directly outside this workflow.
 
+### Structured director research
+
+Call `run_structured` to validate the final director response against
+evidence you supply. The existing `run` and CLI retain their text behavior.
+The example uses a synthetic observation. Running it sends the task and
+source text to the configured provider, which may charge for the request.
+Keep private data out of the sources.
+
+```python
+from datetime import datetime, timezone
+from autohedge import AutoHedge
+from autohedge.analysis import Source
+
+now = datetime.now(timezone.utc)
+sample = Source(
+    source_id="demo:1",
+    observed_at=now,
+    received_at=now,
+    text="Synthetic example. Volume is unchanged over five minutes.",
+)
+report = AutoHedge().run_structured("Assess volume", [sample])
+print(report.model_dump_json())
+```
+
+Version 1 uses application-generated UTC timestamps. A successful result
+has status `ok`, an assessment, model-reported uncertainty in [0, 1] and
+citations identified by unique input IDs. Observation and receipt times
+come from the input. IDs must match the supplied set. This validates the
+references, but cannot verify that the assessment is factually correct.
+Duplicate input IDs, reversed times, naive timestamps and future data
+are rejected before a model request. The caller must enforce data freshness.
+
+An empty source list skips the model. Both empty evidence and a model
+abstention (JSON null) give `insufficient_evidence`. Malformed output and
+unrecognized citations give `invalid_response`. Provider failures give
+`provider_error`. All three states omit the assessment. Structured results
+stay separate from conversation history and never enter an execution path.
+
 ### Offline verification
 
 Run the checks in the activated project environment before pushing or
@@ -84,9 +122,8 @@ They do not demonstrate provider availability, strategy returns or fills.
 
 ### Prioritized work
 
-1. **Phase 1 next** — validate a versioned analysis envelope with source
-   IDs, observed and received times in UTC, uncertainty and explicit failure
-   states. Count usage per agent including handoffs, enforce daily/monthly
+1. **Phase 1 next** — extend the director contract to individual agents.
+   Count usage per agent including handoffs, enforce daily/monthly
    ceilings before requests and cache by model, prompt and input versions.
 2. **Phase 2** — normalize RSS, Binance and DEX Screener events into durable
    storage. Deduplicate, detect stale feeds and replay only data available

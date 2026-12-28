@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 from autohedge import (
@@ -121,6 +122,52 @@ class SwarmsIntegrationTests(unittest.TestCase):
                         app.run("failed cycle")
                     self.assertIsNone(app.conversation)
                     self.assertEqual(complete.call_count, 3)
+
+    def test_structured_director_output(self):
+        from autohedge.analysis import Source
+
+        instant = datetime(2025, 1, 1, tzinfo=timezone.utc)
+        source = Source(
+            source_id="feed:42",
+            text="Volume unchanged",
+            observed_at=instant,
+            received_at=instant,
+        )
+        app = AutoHedge(
+            output_dir=self.directory,
+            provider=SwarmsProvider(ResearchConfig()),
+        )
+        answer = json.dumps(
+            {
+                "assessment": "No volume jump",
+                "source_ids": ["feed:42"],
+                "uncertainty": 0.3,
+            }
+        )
+        response = self.litellm.ModelResponse(
+            model="gpt-4.1",
+            choices=[
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": answer,
+                    },
+                    "finish_reason": "stop",
+                }
+            ],
+        )
+        with patch.object(
+            self.litellm, "completion", return_value=response
+        ) as complete:
+            result = app.run_structured("Assess volume", [source])
+        complete.assert_called_once()
+        self.assertIn(
+            "Volume unchanged",
+            str(complete.call_args.kwargs["messages"]),
+        )
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(result.sources[0].source_id, "feed:42")
+        self.assertIsNone(app.conversation)
 
     def test_ollama_http_contract(self):
         import httpx

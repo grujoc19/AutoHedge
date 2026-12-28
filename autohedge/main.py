@@ -1,5 +1,9 @@
+from __future__ import annotations
+
 import logging
+from collections.abc import Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from autohedge.config import ResearchConfig
 from autohedge.providers import (
@@ -7,6 +11,9 @@ from autohedge.providers import (
     ResearchProvider,
     SwarmsProvider,
 )
+
+if TYPE_CHECKING:
+    from autohedge.analysis import Analysis, AnalysisFailure, Source
 
 logger = logging.getLogger(__name__)
 
@@ -39,15 +46,16 @@ class AutoHedge:
         self.provider = provider
         self.conversation = None
 
-    def run(self, task: str, *args, **kwargs):
-        """Return only this cycle's user and director messages."""
+    def _begin_cycle(self, task: str) -> None:
         self.conversation = None
         if not isinstance(task, str) or not task.strip():
             raise ValueError("A non-empty research task is required")
 
         logger.info("Starting research cycle")
+
+    def _request(self, task: str) -> str:
         try:
-            output = self.provider.analyze(task)
+            return self.provider.analyze(task)
         except ResearchError:
             raise
         except Exception as exc:  # noqa: BLE001 - shield SDK error bodies
@@ -55,6 +63,31 @@ class AutoHedge:
             logger.error("Research failed (%s)", type(exc).__name__)
             raise ResearchError("Research provider failed") from None
 
+    def run_structured(
+        self, task: str, sources: Sequence[Source]
+    ) -> Analysis | AnalysisFailure:
+        """Analyze supplied evidence, excluding the raw prompt from history."""
+        from autohedge.analysis import (
+            AnalysisFailure,
+            build_prompt,
+            parse_answer,
+        )
+
+        self._begin_cycle(task)
+        evidence = tuple(sources)
+        if not evidence:
+            return AnalysisFailure(status="insufficient_evidence")
+        prompt = build_prompt(task, evidence)
+        try:
+            raw = self._request(prompt)
+        except ResearchError:
+            return AnalysisFailure(status="provider_error")
+        return parse_answer(raw, evidence)
+
+    def run(self, task: str, *args, **kwargs):
+        """Return only this cycle's user and director messages."""
+        self._begin_cycle(task)
+        output = self._request(task)
         if not isinstance(output, str) or not output.strip():
             raise ResearchError("Empty or invalid research response")
 
