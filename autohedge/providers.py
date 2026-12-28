@@ -17,6 +17,10 @@ class ResearchError(RuntimeError):
     """The cycle produced no usable research result."""
 
 
+class BudgetError(ResearchError):
+    """The model call could not be funded safely."""
+
+
 @dataclass(frozen=True)
 class SwarmsProvider:
     """Use Swarms' built-in LiteLLM routing and a fresh team per call."""
@@ -33,5 +37,13 @@ class SwarmsProvider:
             raise ResearchError(
                 "Exa is enabled but EXA_API_KEY is missing"
             )
-        director = build_director_agent(config=self.config)
-        return director.run(task=task)
+        from autohedge.costs import CycleMeter
+
+        meter = CycleMeter()
+        director = build_director_agent(
+            config=self.config, meter=meter
+        )
+        result = director.run(task=task)
+        if meter.failure:
+            raise meter.failure
+        return result

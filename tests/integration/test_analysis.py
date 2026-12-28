@@ -4,11 +4,16 @@ import json
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from pydantic import ValidationError
 
-from autohedge import AutoHedge
+from autohedge import (
+    AutoHedge,
+    BudgetError,
+    ResearchConfig,
+    SwarmsProvider,
+)
 from autohedge.analysis import Analysis, Source
 
 
@@ -34,6 +39,91 @@ class AnalysisTests(unittest.TestCase):
             "uncertainty": 0.4,
             "source_ids": ["feed:123"],
         }
+
+    def test_cache_key_and_expiry(self):
+        config = ResearchConfig.from_env(
+            {"AUTOHEDGE_CACHE_TTL_SECONDS": "30"}
+        )
+        self.system.provider = SwarmsProvider(config)
+        with (
+            patch.object(
+                SwarmsProvider,
+                "analyze",
+                return_value=json.dumps(self.answer),
+            ) as analyze,
+            patch(
+                "autohedge.main.monotonic", return_value=100
+            ) as clock,
+        ):
+            first = self.system.run_structured(
+                "Assess", [self.source]
+            )
+            second = self.system.run_structured(
+                "Assess", [self.source]
+            )
+            self.assertFalse(first.cached)
+            self.assertTrue(second.cached)
+            self.assertEqual(second.generated_at, first.generated_at)
+            analyze.assert_called_once()
+            clock.return_value = 130
+            self.assertFalse(
+                self.system.run_structured(
+                    "Assess", [self.source]
+                ).cached
+            )
+            self.system.run_structured("New question", [self.source])
+            edited = self.source.model_copy(
+                update={"text": "Updated"}
+            )
+            self.system.run_structured("Assess", [edited])
+            self.system.provider = SwarmsProvider(
+                ResearchConfig(
+                    director="gpt-4o-mini", cache_ttl_seconds=30
+                )
+            )
+            self.system.run_structured("Assess", [self.source])
+            self.assertEqual(analyze.call_count, 5)
+
+    def test_budget_failures_and_search_results_are_never_cached(
+        self,
+    ):
+        config = ResearchConfig(cache_ttl_seconds=60)
+        self.system.provider = SwarmsProvider(config)
+        response = json.dumps(self.answer)
+        with patch.object(
+            SwarmsProvider,
+            "analyze",
+            side_effect=[
+                BudgetError(),
+                "invalid",
+                "null",
+                response,
+                response,
+                response,
+            ],
+        ) as analyze:
+            for status in (
+                "budget_blocked",
+                "invalid_response",
+                "insufficient_evidence",
+                "ok",
+            ):
+                self.assertEqual(
+                    self.system.run_structured(
+                        "Assess", [self.source]
+                    ).status,
+                    status,
+                )
+            self.system.provider = SwarmsProvider(
+                ResearchConfig(enable_exa=True, cache_ttl_seconds=60)
+            )
+            for _ in range(2):
+                self.assertFalse(
+                    self.system.run_structured(
+                        "Assess", [self.source]
+                    ).cached
+                )
+            self.assertEqual(analyze.call_count, 6)
 
     def test_only_cited_sources_with_original_utc_timestamps(self):
         other = self.source.model_copy(update={"source_id": "other"})

@@ -2,9 +2,11 @@
 
 import os
 from datetime import datetime, timezone
+from threading import Lock
 from typing import TYPE_CHECKING
 
 from autohedge.config import ResearchConfig
+from autohedge.costs import CycleMeter
 from autohedge.prompts import (
     DIRECTOR_PROMPT,
     EXECUTION_PROMPT,
@@ -12,6 +14,7 @@ from autohedge.prompts import (
     RISK_PROMPT,
     SENTIMENT_PROMPT,
 )
+from autohedge.providers import BudgetError
 
 if TYPE_CHECKING:
     from swarms import Agent
@@ -21,6 +24,7 @@ def build_director_agent(
     now: datetime | None = None,
     *,
     config: ResearchConfig | None = None,
+    meter: CycleMeter | None = None,
 ) -> "Agent":
     """Never reuse an agent or its short-term memory across cycles."""
     # Swarms chooses its backend and logging policy at import time.
@@ -30,6 +34,33 @@ def build_director_agent(
     from swarms import Agent
 
     config = config or ResearchConfig.from_env()
+    meter = meter or CycleMeter()
+    if config.enable_exa and meter.ledger.limited:
+        raise BudgetError(
+            "Paid Exa searches are outside the model budget"
+        )
+
+    class MeteredAgent(Agent):
+        def __init__(self, **options):
+            super().__init__(**options)
+            self.usage_lock = Lock()
+
+        def call_llm(self, *args, **kwargs):
+            # Two parallel handoffs can target the same agent.
+            with self.usage_lock, meter.charge(self):
+                return super().call_llm(*args, **kwargs)
+
+        async def acall_llm(self, *args, **kwargs):
+            if not self.usage_lock.acquire(blocking=False):
+                raise BudgetError(
+                    "Concurrent call on the same research agent"
+                )
+            try:
+                with meter.charge(self):
+                    return await super().acall_llm(*args, **kwargs)
+            finally:
+                self.usage_lock.release()
+
     current_time = (
         now if now is not None else datetime.now(timezone.utc)
     )
@@ -41,7 +72,7 @@ def build_director_agent(
     )
 
     def agent(name: str, prompt: str, model: str, **kwargs) -> Agent:
-        return Agent(
+        return MeteredAgent(
             agent_name=name,
             system_prompt=prompt.strip() + suffix,
             model_name=model,

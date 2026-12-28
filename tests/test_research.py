@@ -36,6 +36,7 @@ class ConfigTests(unittest.TestCase):
             {"AUTOHEDGE_MODEL_RISK": "ollama_chat/"},
             {"AUTOHEDGE_MODEL_DIRECTOR": "https://example.org"},
             {"AUTOHEDGE_ENABLE_EXA": "maybe"},
+            {"AUTOHEDGE_CACHE_TTL_SECONDS": "-1"},
         ):
             with self.subTest(env=env), self.assertRaises(ValueError):
                 ResearchConfig.from_env(env)

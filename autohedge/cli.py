@@ -3,6 +3,7 @@ AutoHedge CLI — welcome screen and interactive REPL.
 """
 
 import argparse
+import json
 import sys
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -202,6 +203,11 @@ Examples:
         version=f"%(prog)s {VERSION}",
         help="Show program version and exit.",
     )
+    parser.add_argument(
+        "--usage",
+        action="store_true",
+        help="Print daily model usage and USD estimates as JSON.",
+    )
     return parser
 
 
@@ -212,7 +218,13 @@ def main() -> None:
     if len(sys.argv) == 2 and sys.argv[1].lower() == "help":
         parser.print_help()
         sys.exit(0)
-    parser.parse_args()  # exits on --help / --version
+    if parser.parse_args().usage:
+        from autohedge.costs import Ledger
+        from autohedge.env_loader import load_env
+
+        load_env()
+        print(json.dumps(Ledger().summary(), indent=2))
+        return
     run_repl()
     sys.exit(0)
 

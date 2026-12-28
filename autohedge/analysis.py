@@ -57,6 +57,7 @@ class _Result(_Record):
 
 class Analysis(_Result):
     status: Literal["ok"] = "ok"
+    cached: bool = False
     assessment: str
     uncertainty: float = Field(ge=0, le=1, allow_inf_nan=False)
     sources: tuple[Citation, ...] = Field(min_length=1)
@@ -64,7 +65,10 @@ class Analysis(_Result):
 
 class AnalysisFailure(_Result):
     status: Literal[
-        "insufficient_evidence", "provider_error", "invalid_response"
+        "insufficient_evidence",
+        "provider_error",
+        "invalid_response",
+        "budget_blocked",
     ]
 
 

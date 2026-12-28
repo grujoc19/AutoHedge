@@ -28,6 +28,10 @@ installed, run the following in a shell without per-agent overrides.
 AUTOHEDGE_MODEL=ollama_chat/llama3.1 autohedge
 ```
 
+Run `autohedge --usage` to see per-agent token totals and estimated USD
+charges. Optional daily and monthly model budgets and the in-memory
+structured analysis cache are described in [DEVELOPMENT.md](DEVELOPMENT.md).
+
 Web search is opt-in. Without external inputs the model has no reliable
 current market data. See [DEVELOPMENT.md](DEVELOPMENT.md) for provider
 settings, offline checks, limitations and the phased architecture.

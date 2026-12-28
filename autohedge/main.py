@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
+from hashlib import sha256
 from pathlib import Path
+from time import monotonic
 from typing import TYPE_CHECKING
 
 from autohedge.config import ResearchConfig
 from autohedge.providers import (
+    BudgetError,
     ResearchError,
     ResearchProvider,
     SwarmsProvider,
@@ -43,6 +46,9 @@ class AutoHedge:
 
             load_env()
             provider = SwarmsProvider(ResearchConfig.from_env())
+        self._cache: dict[
+            tuple[ResearchConfig, bytes], tuple[float, Analysis]
+        ] = {}
         self.provider = provider
         self.conversation = None
 
@@ -68,6 +74,7 @@ class AutoHedge:
     ) -> Analysis | AnalysisFailure:
         """Analyze supplied evidence, excluding the raw prompt from history."""
         from autohedge.analysis import (
+            Analysis,
             AnalysisFailure,
             build_prompt,
             parse_answer,
@@ -78,11 +85,38 @@ class AutoHedge:
         if not evidence:
             return AnalysisFailure(status="insufficient_evidence")
         prompt = build_prompt(task, evidence)
+        config = (
+            self.provider.config
+            if isinstance(self.provider, SwarmsProvider)
+            else None
+        )
+        key = None
+        if (
+            config
+            and config.cache_ttl_seconds
+            and not config.enable_exa
+        ):
+            # The rendered request covers task, schema and all source fields.
+            # The system prompts are fixed for the lifetime of this instance.
+            key = (config, sha256(prompt.encode()).digest())
+            entry = self._cache.get(key)
+            if entry and monotonic() < entry[0]:
+                return entry[1].model_copy(update={"cached": True})
         try:
             raw = self._request(prompt)
+        except BudgetError:
+            return AnalysisFailure(status="budget_blocked")
         except ResearchError:
             return AnalysisFailure(status="provider_error")
-        return parse_answer(raw, evidence)
+        result = parse_answer(raw, evidence)
+        if key and isinstance(result, Analysis):
+            if len(self._cache) >= 64:
+                self._cache.pop(next(iter(self._cache)))
+            self._cache[key] = (
+                monotonic() + config.cache_ttl_seconds,
+                result,
+            )
+        return result
 
     def run(self, task: str, *args, **kwargs):
         """Return only this cycle's user and director messages."""

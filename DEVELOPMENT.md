@@ -57,7 +57,7 @@ to LiteLLM, telemetry off and Swarms logging off to avoid verbose provider
 tracebacks. Pre-existing settings and imports take precedence.
 Each agent uses one loop, a 60-second model request timeout, zero configured
 model retries and one tool attempt. A cycle can involve multiple agents.
-These settings are neither a wall-clock deadline nor a spending limit.
+The timeout applies to individual requests. See model budgets below.
 Provider exceptions and empty results fail the cycle with `ResearchError`.
 Text, including tool errors, remains unverified. No output is a trade signal.
 The default tool registry exposes only token search and price lookup.
@@ -98,8 +98,50 @@ are rejected before a model request. The caller must enforce data freshness.
 An empty source list skips the model. Both empty evidence and a model
 abstention (JSON null) give `insufficient_evidence`. Malformed output and
 unrecognized citations give `invalid_response`. Provider failures give
-`provider_error`. All three states omit the assessment. Structured results
-stay separate from conversation history and never enter an execution path.
+`provider_error`. A spending restriction gives `budget_blocked`. Failure
+states omit the assessment. Structured results stay separate from
+conversation history and never enter an execution path.
+
+### Model usage and budgets
+
+The built-in Swarms provider accounts for director and specialist calls,
+including parallel handoffs. Run `autohedge --usage` for JSON totals by
+UTC day, agent, model and status. This command makes no model requests.
+The ledger stores token counts and USD estimates without prompts,
+responses or keys. Custom providers must implement their own controls.
+
+- Set `AUTOHEDGE_DAILY_USD` and/or `AUTOHEDGE_MONTHLY_USD` to nonnegative
+  decimal USD values with up to nine fractional digits. Both are unset
+  by default. Zero blocks priced models. Local Ollama is assumed to cost
+  zero on loopback. Remote Ollama endpoints and explicit cloud tags are
+  unpriced. Exa is disabled under any limit because search has separate fees.
+- The default SQLite file is `.autohedge/usage.sqlite3` relative to the
+  working directory. Use the same absolute `AUTOHEDGE_USAGE_DB` path and
+  limits for all processes sharing a budget. Keep it on persistent local
+  storage. Changing or deleting the file starts a separate budget. An
+  unavailable ledger aborts the request.
+- Before a model call, one SQLite transaction checks both caps and reserves
+  the full advertised input window plus the agent output limit at the
+  highest listed LiteLLM text rates. This can block a short request to a
+  large-context model. On success, reported token counts replace this hold
+  with an `estimated` charge. The UTC date at reservation determines the
+  accounting period. Crashes (`reserved`) and incomplete counts
+  (`unconfirmed`) retain the hold. Unknown prices (`unpriced`) show null
+  USD and block further paid calls under an applicable limit.
+- Rates, context limits and token usage depend on provider metadata.
+  Estimates exclude provider-specific charges, hardware and taxes. Set
+  hard financial caps with the provider. A budget denial raises
+  `BudgetError` on the text path, even if a delegated agent was blocked.
+
+### Local analysis cache
+
+`AUTOHEDGE_CACHE_TTL_SECONDS` defaults to 0 (off). A positive value enables
+up to 64 successful structured responses per AutoHedge instance in memory.
+The key includes the research configuration, question, rendered schema,
+source IDs, times and text. A hit returns `cached=true` with the original
+generation time and no additional model charge. Use a short TTL appropriate
+for the data. A fresh instance starts empty. Text requests, Exa-enabled
+research, errors and abstentions are never cached.
 
 ### Offline verification
 
@@ -123,8 +165,8 @@ They do not demonstrate provider availability, strategy returns or fills.
 ### Prioritized work
 
 1. **Phase 1 next** — extend the director contract to individual agents.
-   Count usage per agent including handoffs, enforce daily/monthly
-   ceilings before requests and cache by model, prompt and input versions.
+   Compare estimates with actual provider invoices before relying on
+   budgets in continuous operation.
 2. **Phase 2** — normalize RSS, Binance and DEX Screener events into durable
    storage. Deduplicate, detect stale feeds and replay only data available
    at the decision timestamp.

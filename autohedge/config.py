@@ -16,8 +16,16 @@ class ResearchConfig:
     risk: str = "gpt-4.1"
     execution: str = "gpt-4.1"
     enable_exa: bool = False
+    cache_ttl_seconds: int = 0
 
     def __post_init__(self) -> None:
+        if (
+            type(self.cache_ttl_seconds) is not int
+            or self.cache_ttl_seconds < 0
+        ):
+            raise ValueError(
+                "Cache TTL must be a nonnegative integer"
+            )
         if not isinstance(self.enable_exa, bool):
             raise TypeError("enable_exa must be a boolean")
         for role in MODEL_ROLES:
@@ -46,4 +54,13 @@ class ResearchConfig:
             model = env.get(key, default)
             if model is not None:
                 models[role] = model.strip()
-        return cls(**models, enable_exa=exa == "true")
+        ttl = env.get("AUTOHEDGE_CACHE_TTL_SECONDS", "0").strip()
+        if not ttl.isdecimal():
+            raise ValueError(
+                "AUTOHEDGE_CACHE_TTL_SECONDS must be an integer"
+            )
+        return cls(
+            **models,
+            enable_exa=exa == "true",
+            cache_ttl_seconds=int(ttl),
+        )

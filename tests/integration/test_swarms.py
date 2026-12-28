@@ -10,10 +10,12 @@ from unittest.mock import patch
 
 from autohedge import (
     AutoHedge,
+    BudgetError,
     ResearchConfig,
     ResearchError,
     SwarmsProvider,
 )
+from autohedge.costs import Ledger
 
 
 class SwarmsIntegrationTests(unittest.TestCase):
@@ -46,6 +48,153 @@ class SwarmsIntegrationTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.directory = directory.name
+        db = patch.dict(
+            os.environ,
+            {"AUTOHEDGE_USAGE_DB": f"{self.directory}/usage.db"},
+        )
+        db.start()
+        self.addCleanup(db.stop)
+        os.environ.pop("AUTOHEDGE_DAILY_USD", None)
+        os.environ.pop("AUTOHEDGE_MONTHLY_USD", None)
+
+    def _handoff(self):
+        arguments = {
+            "handoffs": [
+                {
+                    "agent_name": "Risk-Manager",
+                    "task": "Check risk",
+                    "reasoning": "Risk assessment",
+                }
+            ]
+        }
+        return self.litellm.ModelResponse(
+            model="gpt-4.1",
+            choices=[
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [
+                            {
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {
+                                    "name": "handoff_task",
+                                    "arguments": json.dumps(
+                                        arguments
+                                    ),
+                                },
+                            }
+                        ],
+                    },
+                    "finish_reason": "tool_calls",
+                }
+            ],
+            usage={
+                "prompt_tokens": 20,
+                "completion_tokens": 15,
+                "total_tokens": 35,
+            },
+        )
+
+    def test_handoff_has_distinct_token_and_cost_totals(self):
+        response = self.litellm.ModelResponse(
+            model="gpt-4o-mini",
+            choices=[
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": "mock risk",
+                    },
+                    "finish_reason": "stop",
+                }
+            ],
+            usage={
+                "prompt_tokens": 40,
+                "completion_tokens": 10,
+                "total_tokens": 50,
+            },
+        )
+        with patch.object(
+            self.litellm,
+            "completion",
+            side_effect=[self._handoff(), response],
+        ) as complete:
+            SwarmsProvider(
+                ResearchConfig(risk="gpt-4o-mini")
+            ).analyze("Research")
+        self.assertEqual(complete.call_count, 2)
+        rows = {r["agent"]: r for r in Ledger().summary()}
+        self.assertEqual(
+            set(rows), {"Risk-Manager", "Trading-Director"}
+        )
+        self.assertEqual(rows["Risk-Manager"]["input_tokens"], 40)
+        self.assertEqual(
+            rows["Trading-Director"]["output_tokens"], 15
+        )
+        self.assertEqual(rows["Risk-Manager"]["model"], "gpt-4o-mini")
+        for r in rows.values():
+            self.assertEqual(r["state"], "estimated")
+            self.assertGreater(float(r["usd"]), 0)
+
+    def test_budget_blocks_handoff_even_when_swarms_catches_the_error(
+        self,
+    ):
+        from decimal import Decimal
+
+        from autohedge.costs import Pricing
+
+        rates = Pricing(Decimal("0.00001"), Decimal("0.00001"), 100)
+        # Fund exactly one reservation. A settled first call leaves too little for the handoff.
+        os.environ["AUTOHEDGE_MONTHLY_USD"] = "0.16484"
+        with (
+            patch("autohedge.costs.pricing", return_value=rates),
+            patch.object(
+                self.litellm,
+                "completion",
+                return_value=self._handoff(),
+            ) as complete,
+            self.assertRaises(BudgetError),
+        ):
+            SwarmsProvider(ResearchConfig()).analyze("Research")
+        self.assertEqual(complete.call_count, 1)
+        self.assertEqual(len(Ledger().summary()), 1)
+
+    def test_zero_budget_never_calls_cloud_model(self):
+        os.environ["AUTOHEDGE_DAILY_USD"] = "0"
+        with (
+            patch.object(self.litellm, "completion") as complete,
+            self.assertRaises(BudgetError),
+        ):
+            SwarmsProvider(ResearchConfig()).analyze("Research")
+        complete.assert_not_called()
+        self.assertEqual(Ledger().summary(), [])
+
+    def test_ledger_failure_prevents_completion(self):
+        os.environ["AUTOHEDGE_USAGE_DB"] = self.directory
+        app = AutoHedge(
+            output_dir=self.directory,
+            provider=SwarmsProvider(ResearchConfig()),
+        )
+        with (
+            patch.object(self.litellm, "completion") as complete,
+            self.assertLogs("autohedge.main"),
+            self.assertRaises(ResearchError),
+        ):
+            app.run("research")
+        complete.assert_not_called()
+
+    def test_search_is_blocked_under_active_limit(self):
+        os.environ["AUTOHEDGE_DAILY_USD"] = "10"
+        with (
+            patch.dict(os.environ, {"EXA_API_KEY": "unused"}),
+            patch.object(self.litellm, "completion") as complete,
+            self.assertRaisesRegex(BudgetError, "Exa"),
+        ):
+            SwarmsProvider(ResearchConfig(enable_exa=True)).analyze(
+                "Research"
+            )
+        complete.assert_not_called()
 
     def test_cloud_routing_and_isolation(self):
         for model, provider in (
@@ -199,6 +348,7 @@ class SwarmsIntegrationTests(unittest.TestCase):
                 os.environ,
                 {
                     "AUTOHEDGE_MODEL": "ollama_chat/llama3.1",
+                    "AUTOHEDGE_DAILY_USD": "0",
                     "AUTOHEDGE_ENABLE_EXA": "false",
                 },
             ),
@@ -208,6 +358,7 @@ class SwarmsIntegrationTests(unittest.TestCase):
             )
             self.assertIn("local response", app.run("local research"))
 
+        self.assertEqual(Ledger().summary()[0]["usd"], "0.000000000")
         self.assertTrue(
             all(r.url.host == "localhost" for r in requests)
         )

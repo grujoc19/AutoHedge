@@ -3,6 +3,7 @@
 from autohedge.config import ResearchConfig
 from autohedge.main import AutoHedge
 from autohedge.providers import (
+    BudgetError,
     ResearchError,
     ResearchProvider,
     SwarmsProvider,
@@ -10,6 +11,7 @@ from autohedge.providers import (
 
 __all__ = [
     "AutoHedge",
+    "BudgetError",
     "ResearchConfig",
     "ResearchError",
     "ResearchProvider",
