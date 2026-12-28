@@ -4,7 +4,7 @@ import os
 from dataclasses import dataclass
 from typing import Protocol
 
-from autohedge.config import ResearchConfig
+from autohedge.config import ResearchConfig, Role
 
 
 class ResearchProvider(Protocol):
@@ -27,11 +27,12 @@ class SwarmsProvider:
 
     config: ResearchConfig
 
-    def analyze(self, task: str) -> str:
-        from autohedge.workers import build_director_agent
+    def analyze(self, task: str, *, role: Role | None = None) -> str:
+        from autohedge.workers import build_research_agent
 
         if (
-            self.config.enable_exa
+            role is None
+            and self.config.enable_exa
             and not os.getenv("EXA_API_KEY", "").strip()
         ):
             raise ResearchError(
@@ -40,10 +41,10 @@ class SwarmsProvider:
         from autohedge.costs import CycleMeter
 
         meter = CycleMeter()
-        director = build_director_agent(
-            config=self.config, meter=meter
+        agent = build_research_agent(
+            config=self.config, meter=meter, role=role
         )
-        result = director.run(task=task)
+        result = agent.run(task=task)
         if meter.failure:
             raise meter.failure
         return result

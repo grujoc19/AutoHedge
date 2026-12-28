@@ -7,9 +7,13 @@ from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING
 
-from autohedge.config import ResearchConfig
+from autohedge.config import (
+    SPECIALISTS,
+    ResearchConfig,
+    Role,
+    Specialist,
+)
 from autohedge.providers import (
-    BudgetError,
     ResearchError,
     ResearchProvider,
     SwarmsProvider,
@@ -47,7 +51,8 @@ class AutoHedge:
             load_env()
             provider = SwarmsProvider(ResearchConfig.from_env())
         self._cache: dict[
-            tuple[ResearchConfig, bytes], tuple[float, Analysis]
+            tuple[ResearchConfig, tuple[Specialist, ...], bytes],
+            tuple[float, Analysis],
         ] = {}
         self.provider = provider
         self.conversation = None
@@ -59,8 +64,12 @@ class AutoHedge:
 
         logger.info("Starting research cycle")
 
-    def _request(self, task: str) -> str:
+    def _request(self, task: str, role: Role | None = None) -> str:
         try:
+            if role is not None and isinstance(
+                self.provider, SwarmsProvider
+            ):
+                return self.provider.analyze(task, role=role)
             return self.provider.analyze(task)
         except ResearchError:
             raise
@@ -70,21 +79,33 @@ class AutoHedge:
             raise ResearchError("Research provider failed") from None
 
     def run_structured(
-        self, task: str, sources: Sequence[Source]
+        self,
+        task: str,
+        sources: Sequence[Source],
+        *,
+        specialists: Sequence[Specialist] = (),
     ) -> Analysis | AnalysisFailure:
-        """Analyze supplied evidence, excluding the raw prompt from history."""
+        """Validate selected specialists independently, then request one synthesis."""
         from autohedge.analysis import (
             Analysis,
             AnalysisFailure,
+            analyze_team,
             build_prompt,
-            parse_answer,
         )
 
         self._begin_cycle(task)
+        roles = tuple(specialists)
+        if (
+            isinstance(specialists, str)
+            or any(r not in SPECIALISTS for r in roles)
+            or len(roles) != len(set(roles))
+        ):
+            raise ValueError(
+                f"Choose each specialist at most once from {SPECIALISTS}"
+            )
         evidence = tuple(sources)
         if not evidence:
             return AnalysisFailure(status="insufficient_evidence")
-        prompt = build_prompt(task, evidence)
         config = (
             self.provider.config
             if isinstance(self.provider, SwarmsProvider)
@@ -98,22 +119,18 @@ class AutoHedge:
         ):
             # The rendered request covers task, schema and all source fields.
             # The system prompts are fixed for the lifetime of this instance.
-            key = (config, sha256(prompt.encode()).digest())
+            prompt = build_prompt(task, evidence)
+            key = (config, roles, sha256(prompt.encode()).digest())
             entry = self._cache.get(key)
             if entry and monotonic() < entry[0]:
                 return entry[1].model_copy(update={"cached": True})
-        try:
-            raw = self._request(prompt)
-        except BudgetError:
-            return AnalysisFailure(status="budget_blocked")
-        except ResearchError:
-            return AnalysisFailure(status="provider_error")
-        result = parse_answer(raw, evidence)
+
+        result = analyze_team(task, evidence, roles, self._request)
         if key and isinstance(result, Analysis):
             if len(self._cache) >= 64:
                 self._cache.pop(next(iter(self._cache)))
             self._cache[key] = (
-                monotonic() + config.cache_ttl_seconds,
+                monotonic() + key[0].cache_ttl_seconds,
                 result,
             )
         return result

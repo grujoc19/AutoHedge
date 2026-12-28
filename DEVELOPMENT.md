@@ -49,8 +49,8 @@ Set the global model for an all-local team and remove cloud overrides.
 Empty IDs are errors. IDs are syntax checked. Availability, credentials
 and tool support depend on the provider. Use a tool-capable director for
 handoffs. Other LiteLLM provider/model identifiers follow the same route.
-Set `AUTOHEDGE_ENABLE_EXA=true` and `EXA_API_KEY` to allow paid web
-search for sentiment only. Exa sends search queries externally.
+In text mode, set `AUTOHEDGE_ENABLE_EXA=true` and `EXA_API_KEY` to allow
+paid web search for sentiment only. Exa sends search queries externally.
 
 Swarms chooses process-wide settings on first import. The factory defaults
 to LiteLLM, telemetry off and Swarms logging off to avoid verbose provider
@@ -63,13 +63,14 @@ Text, including tool errors, remains unverified. No output is a trade signal.
 The default tool registry exposes only token search and price lookup.
 Legacy signing helpers remain callable directly outside this workflow.
 
-### Structured director research
+### Structured research with selected specialists
 
-Call `run_structured` to validate the final director response against
-evidence you supply. The existing `run` and CLI retain their text behavior.
-The example uses a synthetic observation. Running it sends the task and
-source text to the configured provider, which may charge for the request.
-Keep private data out of the sources.
+By default `run_structured` asks the director once. Choose a subset of
+specialists per question using the optional `specialists` argument. Each
+selected role makes one independent assessment before the director
+synthesizes the validated findings. The example uses synthetic data
+and can make three paid model requests. Each selected provider receives
+the question and source text. Keep private data out of the sources.
 
 ```python
 from datetime import datetime, timezone
@@ -83,9 +84,26 @@ sample = Source(
     received_at=now,
     text="Synthetic example. Volume is unchanged over five minutes.",
 )
-report = AutoHedge().run_structured("Assess volume", [sample])
+report = AutoHedge().run_structured(
+    "Assess the volume change and its limitations",
+    [sample],
+    specialists=("quant", "risk"),
+)
 print(report.model_dump_json())
 ```
+
+| Role | Focus |
+| --- | --- |
+| `sentiment` | News relevance, affected assets and sentiment |
+| `quant` | Numerical trends and unusual measurements |
+| `risk` | Downside, liquidity and data quality |
+| `execution` | Hypothetical fill feasibility, slippage and costs |
+
+The caller controls the order. Repeated or unknown roles are rejected
+before any model request. The built-in Swarms agents have no tools in
+structured mode, even when Exa is configured. The text API and CLI keep
+their existing Swarms delegation behavior. Custom providers receive the
+role and output contract in each prompt through `analyze(task)`.
 
 Version 1 uses application-generated UTC timestamps. A successful result
 has status `ok`, an assessment, model-reported uncertainty in [0, 1] and
@@ -99,8 +117,16 @@ An empty source list skips the model. Both empty evidence and a model
 abstention (JSON null) give `insufficient_evidence`. Malformed output and
 unrecognized citations give `invalid_response`. Provider failures give
 `provider_error`. A spending restriction gives `budget_blocked`. Failure
-states omit the assessment. Structured results stay separate from
-conversation history and never enter an execution path.
+states identify the failing role in `failed_role` when available and
+omit all assessments. The first failure stops the remaining requests.
+Already completed calls still count toward the budget.
+
+Successful reports contain the director assessment and a `specialists`
+array with each requested role's own assessment, uncertainty, citations
+and timestamp. The application assigns the role and attaches these
+records. Only the director receives other agents' findings. They remain
+interpretations and cannot be cited as sources. Structured results stay
+separate from conversation history and never enter an execution path.
 
 ### Model usage and budgets
 
@@ -137,7 +163,7 @@ responses or keys. Custom providers must implement their own controls.
 
 `AUTOHEDGE_CACHE_TTL_SECONDS` defaults to 0 (off). A positive value enables
 up to 64 successful structured responses per AutoHedge instance in memory.
-The key includes the research configuration, question, rendered schema,
+The key includes the research configuration, ordered roles, question, schema,
 source IDs, times and text. A hit returns `cached=true` with the original
 generation time and no additional model charge. Use a short TTL appropriate
 for the data. A fresh instance starts empty. Text requests, Exa-enabled
@@ -164,10 +190,9 @@ They do not demonstrate provider availability, strategy returns or fills.
 
 ### Prioritized work
 
-1. **Phase 1 next** — extend the director contract to individual agents.
-   Compare estimates with actual provider invoices before relying on
-   budgets in continuous operation.
-2. **Phase 2** — normalize RSS, Binance and DEX Screener events into durable
+1. **Phase 1 verification** — compare estimates with actual provider
+   invoices before relying on budgets in continuous operation.
+2. **Phase 2 next** — normalize RSS, Binance and DEX Screener events into durable
    storage. Deduplicate, detect stale feeds and replay only data available
    at the decision timestamp.
 3. **Phases 3–4** — run local anomaly detection before optional interpretation.

@@ -2,6 +2,16 @@
 Prompt definitions for AutoHedge trading agents.
 """
 
+# Structured research uses a single output contract with a distinct focus per role.
+RESEARCH_FOCUS = {
+    "sentiment": "Assess sentiment, event relevance and potentially affected assets.",
+    "quant": "Assess numerical trends and anomalies. Never invent missing measurements.",
+    "risk": "Identify downside, liquidity and data-quality risks. Do not approve trades.",
+    "execution": "Assess hypothetical fill feasibility, slippage and costs. Do not issue orders.",
+    "director": "Synthesize the evidence. Address disagreements and limitations in any specialist findings.",
+}
+
+
 # Director Agent - Manages overall strategy and coordinates other agents
 DIRECTOR_PROMPT = """
 You are a Trading Director AI, responsible for coordinating market research.

@@ -272,29 +272,28 @@ class SwarmsIntegrationTests(unittest.TestCase):
                     self.assertIsNone(app.conversation)
                     self.assertEqual(complete.call_count, 3)
 
-    def test_structured_director_output(self):
+    @staticmethod
+    def _volume_source():
         from autohedge.analysis import Source
 
         instant = datetime(2025, 1, 1, tzinfo=timezone.utc)
-        source = Source(
+        return Source(
             source_id="feed:42",
             text="Volume unchanged",
             observed_at=instant,
             received_at=instant,
         )
-        app = AutoHedge(
-            output_dir=self.directory,
-            provider=SwarmsProvider(ResearchConfig()),
-        )
+
+    def _structured_reply(self, model, **kwargs):
         answer = json.dumps(
             {
-                "assessment": "No volume jump",
+                "assessment": f"Result for {model}",
                 "source_ids": ["feed:42"],
                 "uncertainty": 0.3,
             }
         )
-        response = self.litellm.ModelResponse(
-            model="gpt-4.1",
+        return self.litellm.ModelResponse(
+            model=model,
             choices=[
                 {
                     "message": {
@@ -304,12 +303,28 @@ class SwarmsIntegrationTests(unittest.TestCase):
                     "finish_reason": "stop",
                 }
             ],
+            usage={
+                "prompt_tokens": 20,
+                "completion_tokens": 10,
+                "total_tokens": 30,
+            },
+        )
+
+    def test_structured_director_output(self):
+
+        source = self._volume_source()
+        app = AutoHedge(
+            output_dir=self.directory,
+            provider=SwarmsProvider(ResearchConfig()),
         )
         with patch.object(
-            self.litellm, "completion", return_value=response
+            self.litellm,
+            "completion",
+            side_effect=self._structured_reply,
         ) as complete:
             result = app.run_structured("Assess volume", [source])
         complete.assert_called_once()
+        self.assertFalse(complete.call_args.kwargs.get("tools"))
         self.assertIn(
             "Volume unchanged",
             str(complete.call_args.kwargs["messages"]),
@@ -317,6 +332,102 @@ class SwarmsIntegrationTests(unittest.TestCase):
         self.assertEqual(result.status, "ok")
         self.assertEqual(result.sources[0].source_id, "feed:42")
         self.assertIsNone(app.conversation)
+
+    def test_selected_specialists_use_own_models_and_no_tools(self):
+
+        source = self._volume_source()
+        config = ResearchConfig(
+            sentiment="gemini/gemini-2.5-flash",
+            quant="gpt-4o-mini",
+            execution="anthropic/claude-sonnet-4-20250514",
+            risk="deepseek/deepseek-chat",
+            enable_exa=True,
+        )
+        app = AutoHedge(
+            output_dir=self.directory, provider=SwarmsProvider(config)
+        )
+
+        with patch.object(
+            self.litellm,
+            "completion",
+            side_effect=self._structured_reply,
+        ) as complete:
+            result = app.run_structured(
+                "Assess volume",
+                [source],
+                specialists=(
+                    "sentiment",
+                    "quant",
+                    "risk",
+                    "execution",
+                ),
+            )
+        self.assertEqual(result.status, "ok")
+        calls = complete.call_args_list
+        self.assertEqual(
+            [c.kwargs["model"] for c in calls],
+            [
+                config.sentiment,
+                config.quant,
+                config.risk,
+                config.execution,
+                config.director,
+            ],
+        )
+        self.assertEqual(
+            [s.role for s in result.specialists],
+            ["sentiment", "quant", "risk", "execution"],
+        )
+        for c in calls:
+            self.assertFalse(c.kwargs.get("tools"))
+        for finding in result.specialists:
+            self.assertIn(
+                finding.assessment, str(calls[-1].kwargs["messages"])
+            )
+        self.assertEqual(
+            {r["agent"]: r["calls"] for r in Ledger().summary()},
+            {
+                "Sentiment-Agent": 1,
+                "Execution-Agent": 1,
+                "Quant-Analyst": 1,
+                "Risk-Manager": 1,
+                "Trading-Director": 1,
+            },
+        )
+
+    def test_structured_budget_exhaustion_stops_before_director(self):
+        from decimal import Decimal
+
+        from autohedge.costs import Pricing
+
+        source = self._volume_source()
+        app = AutoHedge(
+            output_dir=self.directory,
+            provider=SwarmsProvider(ResearchConfig()),
+        )
+        os.environ["AUTOHEDGE_DAILY_USD"] = "0.16484"
+        rates = Pricing(Decimal("0.00001"), Decimal("0.00001"), 100)
+        with (
+            patch("autohedge.costs.pricing", return_value=rates),
+            patch.object(
+                self.litellm,
+                "completion",
+                side_effect=self._structured_reply,
+            ) as complete,
+        ):
+            result = app.run_structured(
+                "Assess volume",
+                [source],
+                specialists=("quant", "risk"),
+            )
+        self.assertEqual(result.status, "budget_blocked")
+        self.assertEqual(result.failed_role, "risk")
+        self.assertNotIn("assessment", result.model_dump())
+        complete.assert_called_once()
+        self.assertEqual(
+            [r["agent"] for r in Ledger().summary()],
+            ["Quant-Analyst"],
+        )
 
     def test_ollama_http_contract(self):
         import httpx

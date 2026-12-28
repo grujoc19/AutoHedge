@@ -47,7 +47,7 @@ class ConfigTests(unittest.TestCase):
         )
         with (
             patch.dict(os.environ, {}, clear=True),
-            patch("autohedge.workers.build_director_agent") as build,
+            patch("autohedge.workers.build_research_agent") as build,
         ):
             with self.assertRaisesRegex(ResearchError, "EXA_API_KEY"):
                 SwarmsProvider(config).analyze("research")

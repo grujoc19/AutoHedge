@@ -12,6 +12,7 @@ from autohedge import (
     AutoHedge,
     BudgetError,
     ResearchConfig,
+    ResearchError,
     SwarmsProvider,
 )
 from autohedge.analysis import Analysis, Source
@@ -39,6 +40,135 @@ class AnalysisTests(unittest.TestCase):
             "uncertainty": 0.4,
             "source_ids": ["feed:123"],
         }
+
+    def test_independent_assessments_reach_director_with_provenance(
+        self,
+    ):
+        roles = ("sentiment", "quant", "risk", "execution")
+        self.provider.analyze.side_effect = [
+            json.dumps(
+                self.answer | {"assessment": f"Finding from {role}"}
+            )
+            for role in (*roles, "director")
+        ]
+        result = self.system.run_structured(
+            "Assess", [self.source], specialists=roles
+        )
+        self.assertIsInstance(result, Analysis)
+        self.assertEqual(result.assessment, "Finding from director")
+        self.assertEqual(
+            tuple(f.role for f in result.specialists), roles
+        )
+        self.assertEqual(self.provider.analyze.call_count, 5)
+        calls = self.provider.analyze.call_args_list
+        for role, call, finding in zip(
+            roles, calls, result.specialists
+        ):
+            self.assertIn(f"Your role is {role}.", call.args[0])
+            self.assertIn(self.source.text, call.args[0])
+            self.assertNotIn("Finding from", call.args[0])
+            self.assertEqual(finding.sources, result.sources)
+            self.assertEqual(
+                finding.generated_at.tzinfo, timezone.utc
+            )
+            self.assertLessEqual(
+                finding.generated_at, result.generated_at
+            )
+        director_input = json.loads(
+            calls[-1].args[0].split("\nInput:\n")[1]
+        )
+        self.assertEqual(
+            director_input["specialists"],
+            [f.model_dump(mode="json") for f in result.specialists],
+        )
+        self.assertEqual(
+            Analysis.model_validate_json(result.model_dump_json()),
+            result,
+        )
+
+    def test_invalid_selection_never_calls_a_model(self):
+        for roles in (
+            "risk",
+            ("unknown",),
+            ("director",),
+            ("quant", "quant"),
+        ):
+            with (
+                self.subTest(roles=roles),
+                self.assertRaises(ValueError),
+            ):
+                self.system.run_structured(
+                    "Assess", [self.source], specialists=roles
+                )
+        self.provider.analyze.assert_not_called()
+
+    def test_specialist_failure_stops_remaining_calls(self):
+        for bad, status in (
+            ("null", "insufficient_evidence"),
+            ("not JSON", "invalid_response"),
+            (
+                json.dumps(self.answer | {"source_ids": ["made-up"]}),
+                "invalid_response",
+            ),
+            (
+                json.dumps(self.answer | {"role": "director"}),
+                "invalid_response",
+            ),
+            (
+                json.dumps(self.answer | {"order": "BUY"}),
+                "invalid_response",
+            ),
+            (BudgetError(), "budget_blocked"),
+            (ResearchError("sensitive"), "provider_error"),
+        ):
+            with self.subTest(status=status):
+                self.provider.analyze.reset_mock()
+                self.provider.analyze.side_effect = [
+                    json.dumps(self.answer),
+                    bad,
+                ]
+                result = self.system.run_structured(
+                    "Assess",
+                    [self.source],
+                    specialists=("quant", "risk", "execution"),
+                )
+                self.assertEqual(result.status, status)
+                self.assertEqual(result.failed_role, "risk")
+                self.assertEqual(self.provider.analyze.call_count, 2)
+                self.assertNotIn("assessment", result.model_dump())
+                self.assertNotIn(
+                    "sensitive", result.model_dump_json()
+                )
+
+    def test_only_complete_results_cached_per_selection(self):
+        config = ResearchConfig(cache_ttl_seconds=60)
+        self.system.provider = SwarmsProvider(config)
+        valid = json.dumps(self.answer)
+        with patch.object(
+            SwarmsProvider,
+            "analyze",
+            side_effect=[
+                valid,
+                "null",
+                valid,
+                valid,
+                valid,
+                valid,
+                valid,
+            ],
+        ) as analyze:
+
+            def research(*roles):
+                return self.system.run_structured(
+                    "Assess", [self.source], specialists=roles
+                )
+
+            self.assertEqual(research("risk").failed_role, "director")
+            self.assertFalse(research("risk").cached)
+            self.assertTrue(research("risk").cached)
+            self.assertFalse(research().cached)
+            self.assertFalse(research("quant").cached)
+            self.assertEqual(analyze.call_count, 7)
 
     def test_cache_key_and_expiry(self):
         config = ResearchConfig.from_env(

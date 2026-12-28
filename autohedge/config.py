@@ -4,8 +4,12 @@ import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Literal, get_args
 
-MODEL_ROLES = ("director", "sentiment", "quant", "risk", "execution")
+Specialist = Literal["sentiment", "quant", "risk", "execution"]
+Role = Literal["director", Specialist]
+SPECIALISTS = get_args(Specialist)
+MODEL_ROLES = ("director", *SPECIALISTS)
 
 
 @dataclass(frozen=True)

@@ -28,6 +28,11 @@ installed, run the following in a shell without per-agent overrides.
 AUTOHEDGE_MODEL=ollama_chat/llama3.1 autohedge
 ```
 
+For structured results, call `run_structured(task, sources)`. Add
+`specialists=("quant", "risk")` to request two independently cited
+assessments before the director's synthesis. See the
+[Python example](DEVELOPMENT.md#structured-research-with-selected-specialists).
+
 Run `autohedge --usage` to see per-agent token totals and estimated USD
 charges. Optional daily and monthly model budgets and the in-memory
 structured analysis cache are described in [DEVELOPMENT.md](DEVELOPMENT.md).
