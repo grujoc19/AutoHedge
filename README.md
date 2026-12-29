@@ -85,6 +85,22 @@ Add `--watch 60` to the collection command to poll once a minute.
 See [DEX Screener snapshots](DEVELOPMENT.md#dex-screener-snapshots) for
 supported address formats, timing and data quality limits.
 
+## Screen for sudden liquidity drops
+
+After collecting at least six observations of the same pool at 30–120
+second intervals, run this local check while the latest reading is fresh.
+For example, collect with `--watch 60` in one terminal and check in another.
+
+```bash
+autohedge dex --chain ethereum --pair 0xB4e16d0168e52d35CaCD2c6185b44281Ec28C9Dc --check-liquidity
+```
+
+The check compares reported USD liquidity with the median of the previous
+five samples. A drop of at least 20% triggers a research alert by default.
+Use `--drop-pct 30` to change the threshold. The check runs once, reads
+SQLite offline and places no orders. See the [liquidity screen](DEVELOPMENT.md#phase-3-liquidity-screen)
+for historical replay and limitations.
+
 ## Contributing
 
 Run checks locally before pushing. This fork has no automated GitHub Actions checks.
