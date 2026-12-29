@@ -27,6 +27,7 @@ AGENT_NAMES = {
     "risk": "Risk-Manager",
     "execution": "Execution-Agent",
     "quant": "Quant-Analyst",
+    "forecast": "Forecaster",
 }
 
 

@@ -43,8 +43,8 @@ in the process when injecting one. Keep secrets out of Git and prompts.
 | Ollama | `ollama_chat/llama3.1` | Running server, optional `OLLAMA_API_BASE` |
 
 `AUTOHEDGE_MODEL_<ROLE>` overrides `AUTOHEDGE_MODEL`, which overrides
-built-in defaults. Roles are DIRECTOR, SENTIMENT, QUANT, RISK and
-EXECUTION. Defaults are `gpt-4.1` except SENTIMENT (`gpt-4o-mini`).
+built-in defaults. Roles are DIRECTOR, SENTIMENT, QUANT, RISK,
+EXECUTION and FORECAST. Defaults are `gpt-4.1` except SENTIMENT (`gpt-4o-mini`).
 Set the global model for an all-local team and remove cloud overrides.
 Empty IDs are errors. IDs are syntax checked. Availability, credentials
 and tool support depend on the provider. Use a tool-capable director for
@@ -500,6 +500,78 @@ These two months do not rule out an effect in other markets, in rarer
 events or in combination with news. The alerts alone must not feed the
 signal engine as directional evidence.
 
+## Phase 5 forecast core
+
+`autohedge forecast` tests one question: does a language model understand
+crypto events well enough to beat trading costs? The model only supplies
+probabilities. Selection, valuation, position size and settlement are code.
+
+### One cycle
+
+1. **Settle** due forecasts. Entry is the open of the first full minute
+   after the model answered, exit is the open one horizon later. A price
+   more than five minutes late, or missing for a day, closes the forecast
+   as `unpriced`. The report counts these separately.
+2. **Scan** the most traded USDT pairs on public Binance market data (no
+   account). An event is a fresh news item naming the asset, or a closed
+   15-minute bar with at least 5 times the median volume and 8 times the
+   median move of the previous 24 hours. Pairs with an unsettled forecast
+   are skipped. Incomplete histories are skipped and named.
+3. **Ask** one model about up to five events in one request. It sees the
+   measurements, matching news, BTC and ETH, background headlines of the
+   last six hours and its own settled results. For each event it returns
+   `p_up` and `p_down`, the event type, novelty, whether the move is priced
+   in, a thesis and what would disprove it. Up and down mean a move larger
+   than the round-trip cost. One invalid item rejects the whole answer.
+4. **Correct** the probabilities. `trust` runs from 0 to 1 and scales the
+   model's deviation from the asset's base rate. It starts at 1 and is
+   refitted from all settled forecasts of the same model, horizon and cost.
+5. **Value** them with the asset's own historical move sizes, minus costs
+   and minus any recent upward drift. A model that repeats base rates
+   therefore never trades.
+6. **Gate** the paper position. Long only, 5% of realized equity, at most
+   ten open positions, at least 20 bps expected net gain, no new positions
+   after losing 3% in a UTC day or while a `STOP` file exists next to the
+   journal. Forecasts continue and are scored in every case.
+
+Defaults are a 4-hour horizon, 40 bps fee and 5 bps slippage per side.
+Change them with `--horizon-hours`, `--fee-bps` and `--slippage-bps`.
+Results with different settings or models are never mixed. The starting
+equity of 10,000 USD is fixed in the journal, `.autohedge/forecast.sqlite3`.
+
+A failed or blocked model call stores its status and no forecast. The next
+cycle continues in `--watch` mode. A rate limit ends the current scan.
+
+### Reading the report
+
+`--report` works offline. The Brier score measures squared forecast error,
+lower is better. The comparison with `base_rate` shows whether the model
+knows anything beyond past frequencies. `same_events` compares its trades
+with buying every event and with a momentum rule. The benchmark follows
+BTC and ETH, held or filtered by four moving averages, from the first day.
+No verdict is given below 200 settled forecasts. Events cluster in time, so
+the intervals are optimistic even then.
+
+Do not backtest a language model on past events. It may remember them from
+training. Only forecasts recorded before the outcome count.
+
+### Checks on real market data
+
+September to November 2026, 60 pairs, official Binance archives. Exit
+prices were interpolated within 15-minute bars.
+
+- The event rule finds about 24 events per day. The average 4-hour move
+  afterwards is 2.2%, compared with 1.4% normally. Thresholds were chosen
+  by event frequency, not by profit.
+- Simple rules do not profit from these events. Buying each of 2,156
+  events gained 6 bps on average before costs (interval -13 to +24) and
+  lost 84 bps after 90 bps of costs. Any edge must come from the model.
+- A simulated model giving confident random answers lost its trust (from 1
+  to about 0.2) within six days, after three to seven paper trades. A model
+  repeating base rates opened none.
+
+These runs test the mechanism. They say nothing about a real model.
+
 ## Phase 3 news context
 
 Use `--with-news` on `market --check-flow` or `dex --check-liquidity`.
@@ -640,9 +712,8 @@ See [MODELLVERGLEICH.md](MODELLVERGLEICH.md) for examples in German.
    invoices before relying on budgets in continuous operation.
 2. **Phase 2 follow-up** — revisit BlockBeats access and supply an SEC
    contact before testing the optional news feeds.
-3. **Phase 3 completion** — store alerts durably with an ID per event so
-   that repeated checks do not duplicate them, then correlate alerts across
-   symbols, pools and news. The flow screen has been
+3. **Phase 3 completion** — feed DEX pool alerts into the forecast core,
+   which already stores events once and links them to news. The flow screen has been
    [evaluated](#phase-3-flow-evaluation) and shows no usable edge on its
    own. Treat it as context and test every new detector the same way.
    The liquidity screen still needs a longer collected history, since DEX
@@ -650,12 +721,12 @@ See [MODELLVERGLEICH.md](MODELLVERGLEICH.md) for examples in German.
    human-reviewed news and check uncertainty calibration before using
    scores for escalation.
    **Phase 4** — keep transfers, swaps and pool liquidity events distinct.
-4. **Phase 5** — aggregate evidence into expiring signals with invalidation
-   conditions. Default to NO TRADE on missing or conflicting evidence.
-5. **Phase 6** — gate every simulated order with independent deterministic
-   limits, freshness and token checks, idempotency and a kill switch.
-   Model fees, slippage and latency. Compare walk-forward out-of-sample
-   results with simple rules and buy-and-hold.
+4. **Phase 5** — run the [forecast core](#phase-5-forecast-core) with a real
+   model until at least 200 forecasts settle. Then add wallet and pool
+   events as further evidence and check whether each improves the score.
+5. **Phase 6** — extend paper trading with volatility-based sizing,
+   liquidity and token safety checks. Add a portfolio backtest for the
+   rule-based trend benchmark.
 6. **Phase 7** — add operational monitoring, alerts and deployment.
    Live execution requires a separate security review and explicit activation.
 

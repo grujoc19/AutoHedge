@@ -1,0 +1,526 @@
+"""One forecast cycle: settle, scan, ask the model, record paper decisions."""
+
+import argparse
+import json
+import math
+import os
+import sqlite3
+import sys
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import httpx
+
+from autohedge.config import ResearchConfig
+from autohedge.forecast.events import (
+    Features,
+    measure,
+    select,
+)
+from autohedge.forecast.journal import Journal, RiskLimits
+from autohedge.forecast.market import (
+    DAY_MS,
+    BinanceCandles,
+    Candle,
+    MarketError,
+)
+from autohedge.forecast.model import (
+    MAX_CANDIDATES,
+    build_prompt,
+    estimate,
+    request,
+    trust,
+)
+from autohedge.forecast.report import outcome, render, summarize
+from autohedge.news.feeds import NewsItem
+from autohedge.news.store import NewsStore
+from autohedge.providers import SwarmsProvider
+
+HOUR_MS = 3_600_000
+HISTORY_BARS = 1000
+NEWS_MINUTES = 60
+BACKGROUND_HOURS = 6
+BACKGROUND_ITEMS = 5
+TREND_DAYS = (20, 50, 100, 200)
+LEADERS = ("BTCUSDT", "ETHUSDT")
+
+
+@dataclass(frozen=True)
+class Settings:
+    symbols: int = 60
+    horizon_hours: int = 4
+    fee_bps: float = 40
+    slippage_bps: float = 5
+    limits: RiskLimits = field(default_factory=RiskLimits)
+
+    def __post_init__(self):
+        if (
+            type(self.symbols) is not int
+            or not 2 <= self.symbols <= 200
+        ):
+            raise ValueError("Expected 2 to 200 symbols")
+        if (
+            type(self.horizon_hours) is not int
+            or not 1 <= self.horizon_hours <= 24
+        ):
+            raise ValueError("Expected a horizon of 1 to 24 hours")
+        if (
+            not all(
+                math.isfinite(x) and 0 <= x <= 1000
+                for x in (self.fee_bps, self.slippage_bps)
+            )
+            or self.cost_bps <= 0
+        ):
+            raise ValueError(
+                "Expected positive costs up to 1000 bps per side"
+            )
+
+    @property
+    def cost_bps(self) -> float:
+        return 2 * (self.fee_bps + self.slippage_bps)
+
+    @property
+    def horizon_ms(self) -> int:
+        return self.horizon_hours * HOUR_MS
+
+
+def clock_ms() -> int:
+    return time.time_ns() // 1_000_000
+
+
+def scan(
+    market: BinanceCandles, settings: Settings, now_ms: int
+) -> tuple[list[Features], list[str]]:
+    """Measure the most traded pairs. Skipped pairs are reported by name."""
+    symbols = market.symbols(settings.symbols)
+    symbols += [s for s in LEADERS if s not in symbols]
+    measured, skipped = [], []
+    for symbol in symbols:
+        try:
+            candles = market.bars(symbol, "15m", HISTORY_BARS, now_ms)
+        except MarketError as exc:
+            if str(exc) in ("HTTP 418", "HTTP 429"):
+                # Continuing after a rate limit risks an IP ban.
+                raise
+            candles = []
+        features = measure(
+            symbol,
+            candles,
+            now_ms=now_ms,
+            horizon_ms=settings.horizon_ms,
+            threshold_bps=settings.cost_bps,
+        )
+        if features:
+            measured.append(features)
+        else:
+            skipped.append(symbol)
+    return measured, skipped
+
+
+def recent_news(
+    store: NewsStore | None, now_ms: int
+) -> tuple[list[NewsItem], list[NewsItem]]:
+    """Fresh items can trigger events. Older ones only add background."""
+    if store is None:
+        return [], []
+    now = datetime.fromtimestamp(now_ms / 1000, timezone.utc)
+    items = list(
+        store.between(now - timedelta(hours=BACKGROUND_HOURS), now)
+    )
+    fresh = now - timedelta(minutes=NEWS_MINUTES)
+    return [i for i in items if i.published_at >= fresh], items
+
+
+def trend(candles: Sequence[Candle], now_ms: int) -> float | None:
+    """Share of moving averages below the last daily close."""
+    longest = max(TREND_DAYS)
+    if (
+        len(candles) < longest
+        or candles[-1].open_ms != now_ms // DAY_MS * DAY_MS - DAY_MS
+    ):
+        return None
+    closes = [c.close for c in candles]
+    return sum(
+        closes[-1] > sum(closes[-n:]) / n for n in TREND_DAYS
+    ) / len(TREND_DAYS)
+
+
+def update_benchmark(
+    journal: Journal,
+    market: BinanceCandles,
+    measured: Sequence[Features],
+    now_ms: int,
+):
+    prices = {f.symbol: f.price for f in measured}
+    if journal.has_benchmark(now_ms) or not all(
+        s in prices for s in LEADERS
+    ):
+        return
+    weights = [
+        trend(market.bars(s, "1d", max(TREND_DAYS), now_ms), now_ms)
+        for s in LEADERS
+    ]
+    if None not in weights:
+        journal.save_benchmark(
+            now_ms, *(prices[s] for s in LEADERS), *weights
+        )
+
+
+def track_record(history: Sequence[sqlite3.Row]) -> dict:
+    """Condensed results the model may learn from. All of them are settled."""
+    if not history:
+        return {}
+    results = [outcome(r["move_bps"], r["cost_bps"]) for r in history]
+    count = len(history)
+    return {
+        "settled": count,
+        "mean_p_up": round(
+            sum(r["p_up"] for r in history) / count, 3
+        ),
+        "observed_up": round(results.count(1) / count, 3),
+        "mean_p_down": round(
+            sum(r["p_down"] for r in history) / count, 3
+        ),
+        "observed_down": round(results.count(-1) / count, 3),
+        "latest": [
+            {
+                "symbol": r["symbol"],
+                "trigger": r["trigger"],
+                "event_type": json.loads(r["answer"])["event_type"],
+                "thesis": json.loads(r["answer"])["thesis"][:200],
+                "p_up": r["p_up"],
+                "p_down": r["p_down"],
+                "move_bps": round(r["move_bps"]),
+            }
+            for r in history[-6:]
+        ],
+    }
+
+
+def run_cycle(
+    market: BinanceCandles,
+    journal: Journal,
+    news: NewsStore | None,
+    provider: SwarmsProvider,
+    settings: Settings,
+    *,
+    halted: Callable[[], bool] = lambda: False,
+    clock: Callable[[], int] = clock_ms,
+) -> dict:
+    """Run once. A failed step never turns into a trade."""
+    now_ms = clock()
+    settled = journal.settle(market.price_at, now_ms)
+    measured, skipped = scan(market, settings, now_ms)
+    update_benchmark(journal, market, measured, now_ms)
+    fresh, background = recent_news(news, now_ms)
+    candidates = select(measured, fresh, busy=journal.busy())
+    chosen = candidates[:MAX_CANDIDATES]
+    detail = {
+        "measured": len(measured),
+        "skipped": skipped,
+        "candidates": len(candidates),
+        "not_asked": [
+            c.features.symbol for c in candidates[MAX_CANDIDATES:]
+        ],
+        "settled": settled,
+        "forecasts": [],
+    }
+    status = "no_event"
+    if chosen:
+        model = provider.config.forecast
+        history = journal.history(
+            model, settings.horizon_ms, settings.cost_bps
+        )
+        weight = trust(
+            [
+                (
+                    r["p_up"],
+                    r["p_down"],
+                    r["base_up"],
+                    r["base_down"],
+                    outcome(r["move_bps"], r["cost_bps"]),
+                )
+                for r in history
+            ]
+        )
+        attached = {item.source_id for c in chosen for item in c.news}
+        prompt = build_prompt(
+            chosen,
+            as_of_ms=now_ms,
+            horizon_ms=settings.horizon_ms,
+            threshold_bps=settings.cost_bps,
+            market=[f for f in measured if f.symbol in LEADERS],
+            background=[
+                item
+                for item in background
+                if item.source_id not in attached
+            ][:BACKGROUND_ITEMS],
+            track_record=track_record(history),
+        )
+        status, answers = request(prompt, len(chosen), provider)
+        created_ms = clock()
+        for candidate, answer in zip(chosen, answers, strict=False):
+            expected = estimate(
+                answer,
+                candidate.features.outlook,
+                weight,
+                settings.cost_bps,
+            )
+            row = journal.record(
+                candidate,
+                answer,
+                expected,
+                as_of_ms=now_ms,
+                created_ms=created_ms,
+                model=model,
+                horizon_ms=settings.horizon_ms,
+                cost_bps=settings.cost_bps,
+                trust=weight,
+                limits=settings.limits,
+                halted=halted(),
+            )
+            if row is None:
+                continue
+            detail["forecasts"].append(
+                {
+                    "symbol": row["symbol"],
+                    "trigger": row["trigger"],
+                    "event_type": answer.event_type,
+                    "p_up": answer.p_up,
+                    "p_down": answer.p_down,
+                    "trust": round(weight, 3),
+                    "expected_net_bps": round(expected.net_bps, 1),
+                    "decision": row["decision"],
+                    "paper_usd": round(row["notional"], 2),
+                    "thesis": answer.thesis,
+                    "invalidation": answer.invalidation,
+                }
+            )
+    journal.log_cycle(now_ms, status, detail)
+    return {
+        "as_of": datetime.fromtimestamp(
+            now_ms / 1000, timezone.utc
+        ).isoformat(),
+        "status": status,
+        **detail,
+    }
+
+
+def _stopped(reason: str) -> int:
+    print(
+        json.dumps({"event": "stopped", "reason": reason}),
+        file=sys.stderr,
+        flush=True,
+    )
+    return 1
+
+
+def _poll_news(store: NewsStore, client: httpx.Client):
+    """Refresh the default feeds. Failures reduce coverage, never stop a cycle."""
+    from autohedge.news.collector import DEFAULT_FEEDS, poll
+
+    for item in poll(list(DEFAULT_FEEDS), store, client):
+        if item["status"] == "error":
+            print(
+                json.dumps(
+                    {
+                        "event": "news_error",
+                        "feed": item["feed"],
+                        "reason": item["reason"],
+                    }
+                ),
+                file=sys.stderr,
+                flush=True,
+            )
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="autohedge forecast",
+        description="Turn crypto events into scored model forecasts and paper trades. Never places real orders.",
+    )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--watch",
+        action="store_true",
+        help="Run at every quarter hour until interrupted.",
+    )
+    mode.add_argument(
+        "--scan-only",
+        action="store_true",
+        help="Print current events without a model request or stored forecast.",
+    )
+    mode.add_argument(
+        "--report",
+        action="store_true",
+        help="Print results from the local journal without network access.",
+    )
+    parser.add_argument(
+        "--db", type=Path, default=Path(".autohedge/forecast.sqlite3")
+    )
+    parser.add_argument("--news-db", type=Path)
+    parser.add_argument(
+        "--no-news",
+        action="store_true",
+        help="Use market events only.",
+    )
+    parser.add_argument(
+        "--symbols",
+        type=int,
+        default=60,
+        help="Number of most traded pairs to watch (2-200, default 60).",
+    )
+    parser.add_argument(
+        "--horizon-hours",
+        type=int,
+        default=4,
+        help="Forecast and holding period (1-24, default 4).",
+    )
+    parser.add_argument(
+        "--fee-bps",
+        type=float,
+        default=40,
+        help="Fee per side in basis points (default 40).",
+    )
+    parser.add_argument(
+        "--slippage-bps",
+        type=float,
+        default=5,
+        help="Slippage per side in basis points (default 5).",
+    )
+    parser.add_argument(
+        "--format", choices=("json", "text"), default="json"
+    )
+    return parser
+
+
+def main(args: list[str]) -> int:
+    from autohedge.env_loader import load_env
+
+    parser = _parser()
+    options = parser.parse_args(args)
+    if options.format == "text" and not options.report:
+        parser.error("--format text requires --report")
+    path = options.db.expanduser()
+    if options.report:
+        try:
+            report = summarize(
+                Journal(path, read_only=True).snapshot()
+            )
+        except (OSError, sqlite3.Error) as exc:
+            return _stopped(type(exc).__name__)
+        print(
+            render(report)
+            if options.format == "text"
+            else json.dumps(report)
+        )
+        return 0
+
+    load_env()
+    try:
+        settings = Settings(
+            symbols=options.symbols,
+            horizon_hours=options.horizon_hours,
+            fee_bps=options.fee_bps,
+            slippage_bps=options.slippage_bps,
+        )
+        config = ResearchConfig.from_env()
+    except ValueError as exc:
+        parser.error(str(exc))
+    if (
+        not options.scan_only
+        and "AUTOHEDGE_MODEL_FORECAST" not in os.environ
+        and "AUTOHEDGE_MODEL" not in os.environ
+    ):
+        parser.error(
+            "Set AUTOHEDGE_MODEL_FORECAST to an explicit model, or use --scan-only"
+        )
+    stop_file = path.with_name("STOP")
+    news_path = options.news_db or Path(
+        os.getenv("AUTOHEDGE_NEWS_DB", ".autohedge/news.sqlite3")
+    )
+    try:
+        news = (
+            None
+            if options.no_news
+            else NewsStore(news_path.expanduser())
+        )
+        with httpx.Client(timeout=15) as client:
+            market = BinanceCandles(client)
+            if news is not None:
+                _poll_news(news, client)
+            if options.scan_only:
+                now_ms = clock_ms()
+                measured, skipped = scan(market, settings, now_ms)
+                fresh, _ = recent_news(news, now_ms)
+                for c in select(measured, fresh):
+                    print(
+                        json.dumps(
+                            {
+                                "trigger": c.trigger,
+                                **asdict(c.features),
+                                "news": [i.title for i in c.news],
+                            }
+                        )
+                    )
+                print(
+                    json.dumps(
+                        {
+                            "event": "scanned",
+                            "measured": len(measured),
+                            "skipped": skipped,
+                        }
+                    ),
+                    file=sys.stderr,
+                )
+                return 0
+            journal = Journal(path)
+            provider = SwarmsProvider(config)
+            while True:
+                failure = None
+                try:
+                    result = run_cycle(
+                        market,
+                        journal,
+                        news,
+                        provider,
+                        settings,
+                        halted=stop_file.exists,
+                    )
+                    print(json.dumps(result), flush=True)
+                    if result["status"] not in ("ok", "no_event"):
+                        failure = result["status"]
+                except MarketError as exc:
+                    failure = str(exc)
+                    journal.log_cycle(
+                        clock_ms(),
+                        "market_error",
+                        {"reason": failure},
+                    )
+                    print(
+                        json.dumps(
+                            {
+                                "event": "market_error",
+                                "reason": failure,
+                            }
+                        ),
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                if not options.watch:
+                    return int(failure is not None)
+                # Shortly after the next quarter hour, when its bar is closed.
+                time.sleep(900 - time.time() % 900 + 5)
+                if news is not None:
+                    _poll_news(news, client)
+    except KeyboardInterrupt:
+        return 130
+    except (MarketError, OSError, sqlite3.Error) as exc:
+        return _stopped(
+            str(exc)
+            if isinstance(exc, MarketError)
+            else type(exc).__name__
+        )

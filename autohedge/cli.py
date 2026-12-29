@@ -195,6 +195,7 @@ Examples:
   autohedge --version    Show version
   autohedge compare --help  Compare news classifiers on fixed examples
   autohedge evaluate --help  Measure Binance flow alerts on historical trades
+  autohedge forecast --help  Score model forecasts of crypto events with paper trades
   autohedge news --help  Collect or inspect RSS and Atom news
   autohedge dex --help     Collect or inspect DEX Screener pools
   autohedge market --help  Collect or inspect Binance Spot trades
@@ -230,6 +231,10 @@ def main() -> None:
         from autohedge.evaluate import main as evaluate_main
 
         sys.exit(evaluate_main(sys.argv[2:]))
+    if sys.argv[1:2] == ["forecast"]:
+        from autohedge.forecast.cli import main as forecast_main
+
+        sys.exit(forecast_main(sys.argv[2:]))
     if sys.argv[1:2] == ["market"]:
         from autohedge.market import main as market_main
 

@@ -100,6 +100,26 @@ replay. Later runs work offline without `--download`. See the
 [method and first results](DEVELOPMENT.md#phase-3-flow-evaluation).
 The default alerts have shown no usable edge so far.
 
+## Forecast events and paper trade
+
+`autohedge forecast` watches the 60 most traded pairs for news and unusual
+price moves, asks your model for probabilities and tests them with play
+money. It never places real orders.
+
+```bash
+autohedge forecast --scan-only
+export AUTOHEDGE_MODEL_FORECAST=ollama_chat/llama3.1
+autohedge forecast --watch
+autohedge forecast --report --format text
+```
+
+The first command shows current events without a model. `--watch` runs every
+quarter hour until you press Ctrl+C. Hosted models can incur charges, so set
+[model budgets](DEVELOPMENT.md#model-usage-and-budgets) first. Create the
+file `.autohedge/STOP` to block new paper positions. See the
+[forecast design](DEVELOPMENT.md#phase-5-forecast-core) for the rules.
+Whether any model has an edge is unknown until about 200 forecasts settle.
+
 ## Collect DEX Screener pool snapshots
 
 For a single pool, specify its chain and pool address. This example collects
