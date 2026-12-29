@@ -1,18 +1,19 @@
 """Read-only, point-in-time news context for local anomaly reports."""
 
 import argparse
+import io
 import json
 import os
 import re
 import sqlite3
-from contextlib import closing
+from contextlib import closing, nullcontext, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from autohedge.news.classification import MAX_ITEMS, classify_matches
 from autohedge.news.store import NewsStore
 
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
-MAX_ITEMS = 5
 
 
 def _bounds(report: dict, minutes: int) -> tuple[datetime, datetime]:
@@ -55,8 +56,11 @@ def news_context(
     *,
     minutes: int = 60,
     terms: tuple[str, ...] = (),
+    classify: bool = False,
 ) -> dict:
-    """Find temporal matches without inferring relevance, sentiment or cause."""
+    """Find local matches. Only explicit opt-in permits a model request."""
+    if type(classify) is not bool:
+        raise TypeError("Expected boolean classification opt-in")
     if report["status"] != "alert":
         return {"status": "skipped"}
     _validate(minutes, terms)
@@ -81,6 +85,7 @@ def news_context(
         "terms": list(patterns),
     }
     items = []
+    articles = []
     truncated = False
     store = NewsStore(path.expanduser(), read_only=True)
     with closing(store.between(start, end)) as rows:
@@ -96,6 +101,7 @@ def news_context(
             if len(items) == MAX_ITEMS:
                 truncated = True
                 break
+            articles.append(item)
             items.append(
                 {
                     "source_id": item.source_id,
@@ -107,6 +113,10 @@ def news_context(
                     "matched_terms": matches,
                 }
             )
+    if classify:
+        context["classification"] = classify_matches(
+            report, articles, end
+        )
     return {
         **context,
         "status": "matched" if items else "empty",
@@ -121,6 +131,11 @@ def add_news_options(parser: argparse.ArgumentParser):
         "--with-news",
         action="store_true",
         help="Attach up to five local news items to alerts.",
+    )
+    group.add_argument(
+        "--classify-news",
+        action="store_true",
+        help="Include local news and send matches to the configured sentiment model. May incur charges.",
     )
     group.add_argument(
         "--news-db",
@@ -145,8 +160,10 @@ def validate_news_options(
     *,
     checking: bool,
 ):
+    if options.classify_news:
+        options.with_news = True
     if options.with_news and not checking:
-        parser.error("--with-news requires an anomaly check")
+        parser.error("News context requires an anomaly check")
     if not options.with_news and (
         options.news_db
         or options.news_minutes is not None
@@ -167,12 +184,25 @@ def emit_report(report: dict, options: argparse.Namespace) -> int:
     failed = report["status"] == "unavailable"
     if options.with_news:
         try:
-            context = news_context(
-                report,
-                options.news_db,
-                minutes=options.news_minutes,
-                terms=options.news_term,
-            )
+            # Some SDK errors print diagnostics to stdout. Keep the CLI
+            # machine-readable without redirecting library callers' output.
+            with (
+                redirect_stdout(io.StringIO())
+                if options.classify_news
+                else nullcontext()
+            ):
+                context = news_context(
+                    report,
+                    options.news_db,
+                    minutes=options.news_minutes,
+                    terms=options.news_term,
+                    classify=options.classify_news,
+                )
+            if "classification" in context:
+                failed = context["classification"]["status"] not in (
+                    "ok",
+                    "skipped",
+                )
         except (
             OSError,
             sqlite3.Error,

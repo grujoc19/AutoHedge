@@ -132,6 +132,23 @@ The report includes up to five headlines already received by the market
 cutoff. Timing and shared words alone cannot establish cause. See
 [news context](DEVELOPMENT.md#phase-3-news-context) for replay and filtering.
 
+## Classify matched news
+
+Use `--classify-news` with either anomaly check to request one batch
+from an explicitly configured sentiment model. For example, with a
+running local Ollama server and an installed `llama3.1` model, run
+
+```bash
+AUTOHEDGE_MODEL_SENTIMENT=ollama_chat/llama3.1 autohedge market --symbol BTCUSDT --check-flow --classify-news --news-term BTC --news-term Bitcoin
+```
+
+Only alerts with matching news trigger inference. Each classification
+links to the original source and includes relevance, sentiment, asset
+tickers, possible impact and uncertainty. A hosted model receives the
+matched article excerpts and market identifiers and may incur charges.
+Keep `--with-news` alone for offline use. See [classification settings](DEVELOPMENT.md#phase-3-news-classification)
+for model selection, budget checks and error handling.
+
 ## Contributing
 
 Run checks locally before pushing. This fork has no automated GitHub Actions checks.

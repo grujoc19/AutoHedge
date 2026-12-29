@@ -467,6 +467,64 @@ When publication times tie, later receipts come first, then descending
 source IDs. Headlines are untrusted publisher text. A match does not
 establish relevance, sentiment, causation or a trading opportunity.
 
+## Phase 3 news classification
+
+`--classify-news` includes the local news lookup on `market --check-flow`
+and `dex --check-liquidity`. It accepts the same news options and
+historical cutoffs. The Python equivalent is `news_context(report, path,
+classify=True)`. Plain `--with-news` remains offline. An alert with at
+least one match is required before requesting a model.
+
+Set `AUTOHEDGE_MODEL_SENTIMENT` or the global `AUTOHEDGE_MODEL` in the
+process or private `.env`. The sentiment override takes precedence.
+This feature requires explicit model selection to avoid silently using a
+paid default. For local inference, start Ollama with the selected model
+installed and set the sentiment ID to `ollama_chat/llama3.1` or another
+installed chat model. Check that `OLLAMA_API_BASE` targets the intended
+server. A model running on a personal computer is only accessible from
+processes that can reach that computer.
+
+The tool-free Swarms sentiment role receives one batch of up to five
+articles, even if Exa is enabled for interactive research. The prompt
+includes the market identifiers, rule, alert labels where available,
+news cutoff, feed names, timestamps, up to 300 title characters and up
+to 1,200 summary characters per article. The lookup never follows article
+links. Only use a provider authorized to receive this data. The existing
+model ledger and daily and monthly budgets apply. Repeating the command
+can trigger another billable request. No classification cache is used.
+
+### Reading the report
+
+Look for `news_context.classification` on a completed lookup. A successful
+batch has `status=ok`, schema version 1, the selected model, UTC generation
+time and one item per article. Join each item to the local news context by
+`source_id`. The application assigns the source ID after checking that all
+article indexes appear exactly once. A missing, repeated or invented index
+invalidates the entire batch.
+
+| Field | Interpretation |
+| --- | --- |
+| `relevance` | High, medium, low, unrelated or unknown for the monitored market |
+| `sentiment` | Positive, negative, neutral, mixed or unknown |
+| `assets` | Up to ten distinct uppercase ticker candidates, possibly empty |
+| `potential_impact` | Short hypothesis about market effects |
+| `uncertainty` | Model estimate from 0 (certain) to 1 (unknown) |
+| `text_truncated` | Whether the input title or summary was shortened |
+
+No alert skips the lookup. An empty lookup skips inference. A failed
+classification keeps the original alert and matches, emits a status and
+exits 1. Possible statuses are `not_configured`, `configuration_error`,
+`budget_blocked`, `provider_error`, `invalid_response` and
+`insufficient_evidence` (the model returned JSON null). The classifier
+makes no automatic repair request.
+
+The cutoff limits which articles enter the prompt. Models can have
+knowledge acquired later, and a fresh classification can differ on replay.
+For historical evaluation preserve the original output and respect its
+`generated_at`. Schema validation cannot establish factual accuracy,
+asset identity, causation or confidence calibration. No classification
+changes the original alert or authorizes an order.
+
 ## Prioritized work
 
 1. **Phase 1 verification** — compare estimates with actual provider
@@ -474,9 +532,9 @@ establish relevance, sentiment, causation or a trading opportunity.
 2. **Phase 2 follow-up** — revisit BlockBeats access and supply an SEC
    contact before testing the optional news feeds.
 3. **Phases 3–4** — evaluate the liquidity and flow screens on longer
-   histories. Add optional structured classification of matched news
-   with cited evidence and uncertainty. Keep transfers, swaps and pool
-   liquidity events distinct.
+   histories. Compare local classifications with human-reviewed news
+   examples and check uncertainty calibration before using scores for
+   escalation. Keep transfers, swaps and pool liquidity events distinct.
 4. **Phase 5** — aggregate evidence into expiring signals with invalidation
    conditions. Default to NO TRADE on missing or conflicting evidence.
 5. **Phase 6** — gate every simulated order with independent deterministic
