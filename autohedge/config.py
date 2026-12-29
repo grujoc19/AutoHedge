@@ -7,9 +7,9 @@ from dataclasses import dataclass
 from typing import Literal, get_args
 
 Specialist = Literal["sentiment", "quant", "risk", "execution"]
-Role = Literal["director", Specialist]
+Role = Literal["director", "forecast", Specialist]
 SPECIALISTS = get_args(Specialist)
-MODEL_ROLES = ("director", *SPECIALISTS)
+MODEL_ROLES = ("director", "forecast", *SPECIALISTS)
 
 
 @dataclass(frozen=True)
@@ -19,6 +19,7 @@ class ResearchConfig:
     quant: str = "gpt-4.1"
     risk: str = "gpt-4.1"
     execution: str = "gpt-4.1"
+    forecast: str = "gpt-4.1"
     enable_exa: bool = False
     cache_ttl_seconds: int = 0
 

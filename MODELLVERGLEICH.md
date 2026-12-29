@@ -4,7 +4,7 @@
 
 ## 1. AutoHedge einmal einrichten
 
-In der vorbereiteten Cloud-Umgebung steht der Vergleich auf dem Branch `feature/news-model-comparison` zur Verfügung. Dort genügen diese Befehle im Terminal.
+In der vorbereiteten Cloud-Umgebung steht der Vergleich auf dem Branch `main` zur Verfügung. Dort genügen diese Befehle im Terminal.
 
 ```bash
 cd /workspace/AutoHedge
@@ -19,7 +19,7 @@ Für lokale Ollama-Modelle installierst du AutoHedge am einfachsten **auf demsel
 Für eine frische Kopie mit Git unter Linux oder macOS kannst du so starten.
 
 ```bash
-git clone --branch feature/news-model-comparison https://github.com/grujoc19/AutoHedge.git
+git clone https://github.com/grujoc19/AutoHedge.git
 cd AutoHedge
 python3 -m venv .venv
 source .venv/bin/activate
@@ -34,7 +34,7 @@ py -3.12 -m venv .venv
 python -m pip install -e .
 ```
 
-Falls die Aktivierung in PowerShell gesperrt ist, kannst du direkt `.\.venv\Scripts\python.exe -m pip install -e .` und anschließend `.\.venv\Scripts\autohedge.exe` verwenden. Wenn du bereits eine Kopie hast, prüfe mit `git status` deine lokalen Änderungen und wechsle nach `git fetch origin` mit `git switch feature/news-model-comparison` zum Vergleichsbranch. Nach dem Merge genügt die entsprechende aktuelle Version von `main`.
+Falls die Aktivierung in PowerShell gesperrt ist, kannst du direkt `.\.venv\Scripts\python.exe -m pip install -e .` und anschließend `.\.venv\Scripts\autohedge.exe` verwenden. Wenn du bereits eine Kopie hast, prüfe mit `git status` deine lokalen Änderungen und aktualisiere sie mit `git switch main` und `git pull`.
 
 ## 2. Die Auswertung kostenlos kennenlernen
 

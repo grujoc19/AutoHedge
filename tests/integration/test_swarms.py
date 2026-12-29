@@ -509,6 +509,54 @@ class SwarmsIntegrationTests(unittest.TestCase):
             body["tools"][0]["function"]["name"], "handoff_task"
         )
 
+    def test_forecast_role_uses_its_own_model_without_tools(self):
+        from autohedge.forecast.model import request
+
+        raw = json.dumps(
+            {
+                "items": [
+                    {
+                        "index": 1,
+                        "event_type": "exploit",
+                        "novelty": "new",
+                        "priced_in": "partly",
+                        "p_up": 0.1,
+                        "p_down": 0.6,
+                        "thesis": "Funds were drained",
+                        "invalidation": "Funds are returned",
+                    }
+                ]
+            }
+        )
+        response = self.litellm.ModelResponse(
+            model="gpt-4o-mini",
+            choices=[
+                {
+                    "message": {"role": "assistant", "content": raw},
+                    "finish_reason": "stop",
+                }
+            ],
+            usage={
+                "prompt_tokens": 20,
+                "completion_tokens": 15,
+                "total_tokens": 35,
+            },
+        )
+        provider = SwarmsProvider(
+            ResearchConfig(forecast="gpt-4o-mini")
+        )
+        with patch.object(
+            self.litellm, "completion", return_value=response
+        ) as complete:
+            status, answers = request("evidence", 1, provider)
+        self.assertEqual(status, "ok")
+        self.assertEqual(answers[0].p_down, 0.6)
+        self.assertEqual(
+            complete.call_args.kwargs["model"], "gpt-4o-mini"
+        )
+        self.assertFalse(complete.call_args.kwargs.get("tools"))
+        self.assertEqual(Ledger().summary()[0]["agent"], "Forecaster")
+
     def test_research_tool_imports_exclude_wallet_code(self):
         from autohedge.tools.tools_registry import get_tools
         from autohedge.workers import build_director_agent

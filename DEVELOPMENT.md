@@ -43,8 +43,8 @@ in the process when injecting one. Keep secrets out of Git and prompts.
 | Ollama | `ollama_chat/llama3.1` | Running server, optional `OLLAMA_API_BASE` |
 
 `AUTOHEDGE_MODEL_<ROLE>` overrides `AUTOHEDGE_MODEL`, which overrides
-built-in defaults. Roles are DIRECTOR, SENTIMENT, QUANT, RISK and
-EXECUTION. Defaults are `gpt-4.1` except SENTIMENT (`gpt-4o-mini`).
+built-in defaults. Roles are DIRECTOR, SENTIMENT, QUANT, RISK,
+EXECUTION and FORECAST. Defaults are `gpt-4.1` except SENTIMENT (`gpt-4o-mini`).
 Set the global model for an all-local team and remove cloud overrides.
 Empty IDs are errors. IDs are syntax checked. Availability, credentials
 and tool support depend on the provider. Use a tool-capable director for
@@ -421,6 +421,157 @@ research settings. Short windows can be noisy and a few large orders can
 dominate the result. Predictive value and false-positive rates remain
 unmeasured. Repeating the check can return the same alert.
 
+## Phase 3 flow evaluation
+
+`autohedge evaluate` replays Binance's official daily aggregate trade
+archives through the flow rule and measures the price moves that follow.
+The live check and the replay share `flow_alerts`. A test compares both at
+every window boundary, including gaps and missing IDs. No model is used and
+no order is placed.
+
+### Data
+
+`--start` and `--end` select an inclusive range of UTC days. `--download`
+fetches missing files from the public bucket behind `data.binance.vision`
+into `.autohedge/binance` (change it with `--data DIR`). Without it the
+command stays offline. Every run checks each archive against Binance's
+SHA-256 file. A missing, damaged or malformed day stops the run with exit
+code 1 instead of shortening the sample. The archives contain exchange
+times but no local receipt times, so they are never written to the live
+trade database.
+
+### Method
+
+1. A window becomes known with the first trade after its end, the same
+   evidence the live check needs. Windows with gaps are not evaluated.
+2. The simulated entry is the first trade at least `--latency-ms` (default
+   1000) after that. Exits follow 60, 300, 900 and 3600 seconds after the
+   entry target. A price arriving over 30 seconds late counts as unknown.
+3. `buy_pressure` counts as long and `sell_pressure` as short. Spot
+   accounts cannot open shorts, so the latter measures information only.
+   `volume_spike` has no direction. It is judged by the size of the move.
+4. While a simulated position is open, further alerts of that type are
+   skipped. Each rule and horizon is measured separately.
+
+| Field | Meaning |
+| --- | --- |
+| `mean_bps`, `ci95_bps` | Mean move in the alert's direction before costs and its approximate 95% interval |
+| `excess_bps` | The same mean minus the market's average drift in all windows |
+| `net_bps` | Mean after `--fee-bps` (default 10) and `--slippage-bps` (default 1), charged on entry and exit |
+| `hit_rate`, `net_hit_rate` | Share of moves above zero and above costs |
+| `ratio_to_baseline` | Average absolute move after a volume spike relative to all windows |
+
+Fills use the last traded price plus the assumed slippage, not order book
+quotes. The interval treats events as independent and is too narrow when
+moves cluster. Eight combinations of direction and horizon are tested per
+run, so an occasional interval excluding zero is expected by chance. Keep
+separate periods for choosing thresholds and for confirming them.
+
+### First results
+
+Default thresholds on BTCUSDT and ETHUSDT for 2026-10-01 to 2026-11-30,
+one run per calendar month. The table shows the mean move in basis points
+in the alert's direction before costs, with its 95% interval.
+
+| Sample | Alert | 60 s | 300 s | 3600 s |
+| --- | --- | --- | --- | --- |
+| BTCUSDT October | `buy_pressure` | 0.18 [0.10, 0.27] | 0.27 [0.01, 0.53] | -0.61 [-3.00, 1.79] |
+| BTCUSDT October | `sell_pressure` | 0.23 [0.14, 0.31] | 0.23 [-0.06, 0.51] | 1.09 [-1.45, 3.63] |
+| BTCUSDT November | `buy_pressure` | -0.01 [-0.15, 0.14] | -0.43 [-0.89, 0.03] | -5.16 [-9.51, -0.81] |
+| BTCUSDT November | `sell_pressure` | 0.20 [0.04, 0.37] | 0.07 [-0.44, 0.57] | 4.52 [0.18, 8.85] |
+| ETHUSDT October | `buy_pressure` | -0.03 [-0.15, 0.10] | 0.14 [-0.21, 0.50] | -3.01 [-6.59, 0.56] |
+| ETHUSDT October | `sell_pressure` | 0.06 [-0.06, 0.17] | 0.06 [-0.32, 0.44] | 2.26 [-1.50, 6.02] |
+| ETHUSDT November | `buy_pressure` | -0.12 [-0.31, 0.08] | -0.24 [-0.90, 0.43] | -6.28 [-11.70, -0.86] |
+| ETHUSDT November | `sell_pressure` | 0.12 [-0.06, 0.30] | 0.34 [-0.26, 0.93] | 0.86 [-4.79, 6.52] |
+
+- **No usable edge.** Across all horizons including 900 seconds, no
+  interval reaches beyond 12 bps in either direction. The assumed round
+  trip costs 22 bps, so trading with or against the alerts loses money.
+- The clearest effect, about 0.2 bps after 60 seconds on BTCUSDT, is far
+  below any realistic cost. The larger one-hour means mostly reflect the
+  market's drift in that month (`excess_bps`).
+- `volume_spike` fires in 10–12% of all windows and pressure alerts in
+  15–23%. These are not rare events. Average moves after a spike were no
+  larger than after an ordinary window (ratios 0.92 to 1.02).
+- Stricter thresholds (multiple 10, taker share 95%) on October data did
+  not change the conclusion.
+
+These two months do not rule out an effect in other markets, in rarer
+events or in combination with news. The alerts alone must not feed the
+signal engine as directional evidence.
+
+## Phase 5 forecast core
+
+`autohedge forecast` tests one question: does a language model understand
+crypto events well enough to beat trading costs? The model only supplies
+probabilities. Selection, valuation, position size and settlement are code.
+
+### One cycle
+
+1. **Settle** due forecasts. Entry is the open of the first full minute
+   after the model answered, exit is the open one horizon later. A price
+   more than five minutes late, or missing for a day, closes the forecast
+   as `unpriced`. The report counts these separately.
+2. **Scan** the most traded USDT pairs on public Binance market data (no
+   account). An event is a fresh news item naming the asset, or a closed
+   15-minute bar with at least 5 times the median volume and 8 times the
+   median move of the previous 24 hours. Pairs with an unsettled forecast
+   are skipped. Incomplete histories are skipped and named.
+3. **Ask** one model about up to five events in one request. It sees the
+   measurements, matching news, BTC and ETH, background headlines of the
+   last six hours and its own settled results. For each event it returns
+   `p_up` and `p_down`, the event type, novelty, whether the move is priced
+   in, a thesis and what would disprove it. Up and down mean a move larger
+   than the round-trip cost. One invalid item rejects the whole answer.
+4. **Correct** the probabilities. `trust` runs from 0 to 1 and scales the
+   model's deviation from the asset's base rate. It starts at 1 and is
+   refitted from all settled forecasts of the same model, horizon and cost.
+5. **Value** them with the asset's own historical move sizes, minus costs
+   and minus any recent upward drift. A model that repeats base rates
+   therefore never trades.
+6. **Gate** the paper position. Long only, 5% of realized equity, at most
+   ten open positions, at least 20 bps expected net gain, no new positions
+   after losing 3% in a UTC day or while a `STOP` file exists next to the
+   journal. Forecasts continue and are scored in every case.
+
+Defaults are a 4-hour horizon, 40 bps fee and 5 bps slippage per side.
+Change them with `--horizon-hours`, `--fee-bps` and `--slippage-bps`.
+Results with different settings or models are never mixed. The starting
+equity of 10,000 USD is fixed in the journal, `.autohedge/forecast.sqlite3`.
+
+A failed or blocked model call stores its status and no forecast. The next
+cycle continues in `--watch` mode. A rate limit ends the current scan.
+
+### Reading the report
+
+`--report` works offline. The Brier score measures squared forecast error,
+lower is better. The comparison with `base_rate` shows whether the model
+knows anything beyond past frequencies. `same_events` compares its trades
+with buying every event and with a momentum rule. The benchmark follows
+BTC and ETH, held or filtered by four moving averages, from the first day.
+No verdict is given below 200 settled forecasts. Events cluster in time, so
+the intervals are optimistic even then.
+
+Do not backtest a language model on past events. It may remember them from
+training. Only forecasts recorded before the outcome count.
+
+### Checks on real market data
+
+September to November 2026, 60 pairs, official Binance archives. Exit
+prices were interpolated within 15-minute bars.
+
+- The event rule finds about 24 events per day. The average 4-hour move
+  afterwards is 2.2%, compared with 1.4% normally. Thresholds were chosen
+  by event frequency, not by profit.
+- Simple rules do not profit from these events. Buying each of 2,156
+  events gained 6 bps on average before costs (interval -13 to +24) and
+  lost 84 bps after 90 bps of costs. Any edge must come from the model.
+- A simulated model giving confident random answers lost its trust (from 1
+  to about 0.2) within six days, after three to seven paper trades. A model
+  repeating base rates opened none.
+
+These runs test the mechanism. They say nothing about a real model.
+
 ## Phase 3 news context
 
 Use `--with-news` on `market --check-flow` or `dex --check-liquidity`.
@@ -561,16 +712,21 @@ See [MODELLVERGLEICH.md](MODELLVERGLEICH.md) for examples in German.
    invoices before relying on budgets in continuous operation.
 2. **Phase 2 follow-up** — revisit BlockBeats access and supply an SEC
    contact before testing the optional news feeds.
-3. **Phases 3–4** — evaluate the liquidity and flow screens on longer
-   histories. Compare local classifications with human-reviewed news
-   examples and check uncertainty calibration before using scores for
-   escalation. Keep transfers, swaps and pool liquidity events distinct.
-4. **Phase 5** — aggregate evidence into expiring signals with invalidation
-   conditions. Default to NO TRADE on missing or conflicting evidence.
-5. **Phase 6** — gate every simulated order with independent deterministic
-   limits, freshness and token checks, idempotency and a kill switch.
-   Model fees, slippage and latency. Compare walk-forward out-of-sample
-   results with simple rules and buy-and-hold.
+3. **Phase 3 completion** — feed DEX pool alerts into the forecast core,
+   which already stores events once and links them to news. The flow screen has been
+   [evaluated](#phase-3-flow-evaluation) and shows no usable edge on its
+   own. Treat it as context and test every new detector the same way.
+   The liquidity screen still needs a longer collected history, since DEX
+   Screener offers no archive. Compare local classifications with
+   human-reviewed news and check uncertainty calibration before using
+   scores for escalation.
+   **Phase 4** — keep transfers, swaps and pool liquidity events distinct.
+4. **Phase 5** — run the [forecast core](#phase-5-forecast-core) with a real
+   model until at least 200 forecasts settle. Then add wallet and pool
+   events as further evidence and check whether each improves the score.
+5. **Phase 6** — extend paper trading with volatility-based sizing,
+   liquidity and token safety checks. Add a portfolio backtest for the
+   rule-based trend benchmark.
 6. **Phase 7** — add operational monitoring, alerts and deployment.
    Live execution requires a separate security review and explicit activation.
 
