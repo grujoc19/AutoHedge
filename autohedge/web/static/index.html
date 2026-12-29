@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AutoHedge</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <h1>AutoHedge</h1>
+    <span class="tag">Spielgeld</span>
+    <span id="status" class="status" role="status"></span>
+  </div>
+</header>
+<main>
+  <p id="notice" class="notice" role="alert" hidden></p>
+
+  <section id="empty" class="card" hidden>
+    <h2>Noch keine Daten</h2>
+    <p>Starte den Bot in einem zweiten Terminal im selben Ordner. Diese Seite füllt sich dann von selbst.</p>
+    <pre>autohedge forecast --watch --research</pre>
+    <p class="muted">Ohne <code>--research</code> prognostiziert die KI ohne Internetsuche.</p>
+  </section>
+
+  <div id="content" hidden>
+    <section class="top">
+      <div class="card account">
+        <h2>Paper-Konto</h2>
+        <p id="equity" class="hero"></p>
+        <p id="return" class="muted"></p>
+        <div id="chart" class="chart"></div>
+      </div>
+      <div class="card">
+        <h2>Taugt die KI?</h2>
+        <div id="verdict"></div>
+      </div>
+    </section>
+
+    <section id="tiles" class="tiles" aria-label="Kennzahlen"></section>
+
+    <section class="card">
+      <div class="head">
+        <h2>Prognosen</h2>
+        <div id="filter" class="filter" role="group" aria-label="Prognosen filtern">
+          <button type="button" data-filter="all" aria-pressed="true">Alle</button>
+          <button type="button" data-filter="bought" aria-pressed="false">Gekauft</button>
+          <button type="button" data-filter="pending" aria-pressed="false">Offen</button>
+          <button type="button" data-filter="settled" aria-pressed="false">Abgerechnet</button>
+        </div>
+      </div>
+      <p class="legend"><i class="key up"></i>steigt <i class="key flat"></i>kaum Bewegung <i class="key down"></i>fällt <span class="muted">Zeile anklicken für Begründung und Quellen</span></p>
+      <div class="scroll">
+        <table>
+          <thead>
+            <tr><th>Zeit</th><th>Coin</th><th>Ereignis</th><th>Einschätzung der KI</th><th>Entscheidung</th><th class="num">Kursbewegung</th><th class="num">Ergebnis</th></tr>
+          </thead>
+          <tbody id="forecasts"></tbody>
+        </table>
+      </div>
+      <p id="more" class="muted" hidden></p>
+    </section>
+  </div>
+
+  <section id="news-card" class="card" hidden>
+    <h2>Letzte Nachrichten</h2>
+    <ul id="news" class="news"></ul>
+  </section>
+</main>
+<footer>Nur Anzeige. Diese Seite kann weder handeln noch etwas ändern und ist nur auf diesem Computer erreichbar.</footer>
+</body>
+</html>

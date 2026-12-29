@@ -129,6 +129,19 @@ file `.autohedge/STOP` to block new paper positions. See the
 [forecast design](DEVELOPMENT.md#phase-5-forecast-core) for the rules.
 Whether any model has an edge is unknown until about 200 forecasts settle.
 
+## Watch the results in the browser
+
+```bash
+autohedge web
+```
+
+This opens a page at `http://127.0.0.1:8321` with the paper account, all
+forecasts with reasons and sources, model costs and news. Run it in a
+second terminal next to `autohedge forecast --watch`, from the same
+directory. The page is in German and refreshes itself every 30 seconds. It
+only displays data and is reachable only from this computer. See the
+[design](DEVELOPMENT.md#web-interface) for details.
+
 ## Collect DEX Screener pool snapshots
 
 For a single pool, specify its chain and pool address. This example collects

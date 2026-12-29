@@ -199,6 +199,7 @@ Examples:
   autohedge news --help  Collect or inspect RSS and Atom news
   autohedge dex --help     Collect or inspect DEX Screener pools
   autohedge market --help  Collect or inspect Binance Spot trades
+  autohedge web --help     Show forecasts and paper trades in the browser
 """,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -243,6 +244,10 @@ def main() -> None:
         from autohedge.news.collector import main as news_main
 
         sys.exit(news_main(sys.argv[2:]))
+    if sys.argv[1:2] == ["web"]:
+        from autohedge.web import main as web_main
+
+        sys.exit(web_main(sys.argv[2:]))
     parser = _build_parser()
     # Treat bare "help" as --help (e.g. "autohedge help")
     if len(sys.argv) == 2 and sys.argv[1].lower() == "help":
