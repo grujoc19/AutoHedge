@@ -296,6 +296,12 @@ def _cutoff(value: str) -> int:
 
 
 def main(args: list[str]) -> int:
+    from autohedge.news.context import (
+        add_news_options,
+        emit_report,
+        validate_news_options,
+    )
+
     parser = argparse.ArgumentParser(
         prog="autohedge market",
         description="Collect public Binance Spot aggregate trades.",
@@ -344,7 +350,11 @@ def main(args: list[str]) -> int:
         metavar="PCT",
         help="Dominant taker volume share (51–100, default 80).",
     )
+    add_news_options(parser)
     options = parser.parse_args(args)
+    validate_news_options(
+        parser, options, checking=options.check_flow
+    )
     if not options.check_flow and any(
         value is not None
         for value in (
@@ -375,8 +385,7 @@ def main(args: list[str]) -> int:
                     volume_multiple=options.volume_multiple or 3,
                     taker_pct=options.taker_pct or 80,
                 )
-            print(json.dumps(report))
-            return int(report["status"] == "unavailable")
+            return emit_report(report, options)
         with closing(TradeStore(options.db.expanduser())) as store:
             if options.latest:
                 trades = store.recent(options.symbol, options.latest)

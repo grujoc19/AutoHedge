@@ -421,6 +421,52 @@ research settings. Short windows can be noisy and a few large orders can
 dominate the result. Predictive value and false-positive rates remain
 unmeasured. Repeating the check can return the same alert.
 
+## Phase 3 news context
+
+Use `--with-news` on `market --check-flow` or `dex --check-liquidity`.
+The original market report remains intact. A new `news_context` object
+reports the outcome. The lookup opens the news database read-only and
+never visits article links or calls a model. Choose a file with
+`--news-db PATH`, then `AUTOHEDGE_NEWS_DB` or the default
+`.autohedge/news.sqlite3`. The separate `--db` option still selects
+the market database.
+
+The time window starts `--news-minutes` before the market cutoff
+(default 60, range 1–1440). AutoHedge requires both publication and
+first local receipt within the window, with publication no later than
+receipt. It excludes articles first fetched after the cutoff even when
+their original publication was earlier.
+
+- For Binance the cutoff is the exclusive end of the completed trade
+  window. The last eligible instant is one microsecond before it.
+- For DEX Screener the cutoff is the inclusive receipt time of the
+  newest snapshot in the comparison. The actual change may have occurred
+  earlier. The local receipt cannot establish when it happened on-chain.
+
+For replay, reuse the market report's `as_of_ms`, thresholds, news
+settings and original local data. The context includes the exact inclusive
+UTC boundaries. The time of a later replay never extends the lookup.
+The Python helper `autohedge.news.context.news_context(report, path,
+minutes=60, terms=("BTC", "Bitcoin"))` accepts either original report.
+
+Without a term filter the only matching criterion is time. Repeat
+`--news-term` for alternative literal words or phrases (at most ten,
+each up to 80 characters). Matching ignores case, checks word boundaries
+in titles and summaries and runs before the five-item limit. A search
+for BTC therefore excludes WBTC. No automatic mapping from pool addresses
+to project names is assumed.
+
+| Context status | Meaning |
+| --- | --- |
+| `matched` | Up to five items, newest publication first. Each includes its source ID, feed, title, link, both timestamps and matched terms. `truncated` indicates additional matches. |
+| `empty` | No eligible items in the local store. Feed coverage may be incomplete or stale. |
+| `skipped` | No market alert. The news database was never opened. |
+| `unavailable` | The CLI could not read the requested context. It preserves the alert and exits 1. |
+
+When publication times tie, later receipts come first, then descending
+source IDs. Headlines are untrusted publisher text. A match does not
+establish relevance, sentiment, causation or a trading opportunity.
+
 ## Prioritized work
 
 1. **Phase 1 verification** — compare estimates with actual provider
@@ -428,8 +474,8 @@ unmeasured. Repeating the check can return the same alert.
 2. **Phase 2 follow-up** — revisit BlockBeats access and supply an SEC
    contact before testing the optional news feeds.
 3. **Phases 3–4** — evaluate the liquidity and flow screens on longer
-   histories. Correlate alerts with news available at the same cutoff
-   before optional interpretation. Keep transfers, swaps and pool
+   histories. Add optional structured classification of matched news
+   with cited evidence and uncertainty. Keep transfers, swaps and pool
    liquidity events distinct.
 4. **Phase 5** — aggregate evidence into expiring signals with invalidation
    conditions. Default to NO TRADE on missing or conflicting evidence.

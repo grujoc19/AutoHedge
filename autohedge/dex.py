@@ -262,6 +262,12 @@ def _timestamp_arg(value: str) -> int:
 
 
 def main(args: list[str]) -> int:
+    from autohedge.news.context import (
+        add_news_options,
+        emit_report,
+        validate_news_options,
+    )
+
     parser = argparse.ArgumentParser(
         prog="autohedge dex",
         description="Collect one public DEX Screener pool snapshot.",
@@ -306,7 +312,11 @@ def main(args: list[str]) -> int:
         metavar="PCT",
         help="Alert on a drop of 1–100 percent (default 20).",
     )
+    add_news_options(parser)
     options = parser.parse_args(args)
+    validate_news_options(
+        parser, options, checking=options.check_liquidity
+    )
     if not options.check_liquidity and (
         options.as_of_ms is not None or options.drop_pct is not None
     ):
@@ -343,8 +353,7 @@ def main(args: list[str]) -> int:
                     as_of_ms=cutoff,
                     drop_pct=options.drop_pct or DEFAULT_DROP_PCT,
                 )
-                print(json.dumps(report))
-                return int(report["status"] == "unavailable")
+                return emit_report(report, options)
             if options.latest:
                 for item in store.recent(
                     options.chain, options.pair, options.latest
