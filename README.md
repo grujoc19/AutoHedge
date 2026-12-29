@@ -3,99 +3,176 @@
 [![Join our Discord](https://img.shields.io/badge/Discord-Join%20our%20server-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/VapjxpSyHC3) [![Subscribe on YouTube](https://img.shields.io/badge/YouTube-Subscribe-red?style=for-the-badge&logo=youtube&logoColor=white)](https://www.youtube.com/@kyegomez3242) [![Connect on LinkedIn](https://img.shields.io/badge/LinkedIn-Connect-blue?style=for-the-badge&logo=linkedin&logoColor=white)](https://www.linkedin.com/in/kye-g-38759a207/) [![Follow on X.com](https://img.shields.io/badge/X.com-Follow-1DA1F2?style=for-the-badge&logo=x&logoColor=white)](https://x.com/swarms_corp)
 
 
-AutoHedge is an enterprise-grade autonomous agent hedge fund that trades on your behalf. It combines swarm intelligence and specialized AI agents to perform end-to-end market analysis, risk management, and execution with minimal human intervention.
+This fork provides **research-only market analysis**. The director can delegate
+to sentiment, quantitative, risk and hypothetical order analysts. Their text
+does not authorize trades. The research pipeline has no wallet, broker or
+paper execution connection. Never supply wallet credentials.
 
-**Current support:** Full autonomous trading on Solana. **Coming soon:** Coinbase and additional exchanges.
+## Quick start
 
----
-
-## Overview
-
-AutoHedge is built to be the world's most powerful autonomous agent hedge fund. It runs continuous analysis, generates and validates trading theses, sizes risk, and executes orders across supported venues. The system is designed for institutional reliability: structured outputs, comprehensive logging, and a risk-first architecture that scales from single strategies to multi-venue, multi-asset deployment.
-
----
-
-## Features
-
-- **Multi-Agent Architecture**: Specialized agents for each stage of the trading pipeline
-  - Director Agent: strategy and thesis generation
-  - Quant Agent: technical and statistical analysis
-  - Risk Management Agent: position sizing and risk assessment
-  - Execution Agent: order generation and execution
-
-- **Real-Time Market Analysis**: Integration with live market data for analysis and execution
-- **Risk-First Design**: Built-in risk management and position sizing before any execution
-- **Structured Output**: JSON-formatted recommendations and analysis for downstream systems
-- **Enterprise Logging**: Detailed, configurable logging for audit and debugging
-- **Extensible Framework**: Modular design for custom strategies and new venues
-
----
-
-## Supported Venues
-
-| Venue      | Status        | Notes                    |
-|-----------|----------------|--------------------------|
-| Solana    | Supported      | Full autonomous trading  |
-| Coinbase  | Coming soon    | In development           |
-| Other CEX | Roadmap        | Planned expansion        |
-
----
-
-## Quick Start
-
-### Installation
+Use Python 3.10+ from the root of this checkout. Install this fork locally.
 
 ```bash
-pip install -U autohedge
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -e .
+./scripts/check.sh
 ```
 
-### Environment Variables
+For interactive research, configure a provider in your environment or a
+private `.env` using [.env.example](.env.example). The default models use
+OpenAI. To use a running Ollama server with a tool-capable model already
+installed, run the following in a shell without per-agent overrides.
 
 ```bash
-# Jupiter API (token price & search tools)
-# Get a key at https://portal.jup.ag
-JUPITER_API_KEY=
-
-# OpenAI (experimental agents)
-OPENAI_API_KEY=
-ANTHROPIC_API_KEY=
-WORKSPACE_DIR="agent_workspace"
-
-# Trading
-WALLET_PRIVATE_KEY=""
+AUTOHEDGE_MODEL=ollama_chat/llama3.1 autohedge
 ```
 
-See `.env.example` for a full reference.
+For structured results, call `run_structured(task, sources)`. Add
+`specialists=("quant", "risk")` to request two independently cited
+assessments before the director's synthesis. See the
+[Python example](DEVELOPMENT.md#structured-research-with-selected-specialists).
 
-### Basic Usage
+Run `autohedge --usage` to see per-agent token totals and estimated USD
+charges. Optional daily and monthly model budgets and the in-memory
+structured analysis cache are described in [DEVELOPMENT.md](DEVELOPMENT.md).
 
-```python
-autohedge 
-```
+Web search is opt-in. Without external inputs the model has no reliable
+current market data. See [DEVELOPMENT.md](DEVELOPMENT.md) for provider
+settings, offline checks, limitations and the phased architecture.
 
 ---
 
-## Architecture
+## Collect public news
 
-AutoHedge uses a multi-agent pipeline where each agent has a defined responsibility:
+The collector reads RSS and Atom feeds into a local SQLite database. It
+runs independently of models, research prompts and wallet tools.
 
-```mermaid
-graph TD
-    A[Director Agent] --> B[Quant Agent]
-    B --> C[Risk Manager]
-    C --> D[Execution Agent]
-    D --> E[Trade Output]
+```bash
+autohedge news --feed fed --feed coindesk
+autohedge news --latest 5
+autohedge news --watch 300
 ```
 
----
+The last command polls until interrupted. See [news collection](DEVELOPMENT.md#phase-2-news-collection)
+for feed selection, network requirements, replay and limitations.
+
+## Collect public Binance Spot trades
+
+Collect five new aggregate trades for one symbol, then inspect them offline.
+
+```bash
+autohedge market --symbol BTCUSDT --limit 5
+autohedge market --symbol BTCUSDT --latest 5
+```
+
+The public market data stream requires no API key. The collector writes
+JSON lines and saves trades locally. See [market data](DEVELOPMENT.md#phase-2-market-data)
+for continuous collection, connection limits and gaps.
+
+## Screen Binance volume and buying or selling pressure
+
+Run `autohedge market --symbol BTCUSDT --watch` for about four minutes on
+an active pair. Keep collecting and run this check in a second terminal
+from the same directory.
+
+```bash
+autohedge market --symbol BTCUSDT --check-flow
+```
+
+This offline check compares the latest completed 30-second window with
+five earlier windows. A volume spike and one-sided taker activity can
+trigger separate alerts. A partial history or missing trades can produce
+`unavailable`. See [Binance flow screening](DEVELOPMENT.md#phase-3-binance-flow-screen)
+for thresholds, data quality checks and historical replay.
+
+## Collect DEX Screener pool snapshots
+
+For a single pool, specify its chain and pool address. This example collects
+one Uniswap USDC/WETH observation on Ethereum and reads it back offline.
+
+```bash
+pair=0xB4e16d0168e52d35CaCD2c6185b44281Ec28C9Dc
+autohedge dex --chain ethereum --pair "$pair"
+autohedge dex --chain ethereum --pair "$pair" --latest 1
+```
+
+Add `--watch 60` to the collection command to poll once a minute.
+See [DEX Screener snapshots](DEVELOPMENT.md#dex-screener-snapshots) for
+supported address formats, timing and data quality limits.
+
+## Screen for sudden liquidity drops
+
+After collecting at least six observations of the same pool at 30–120
+second intervals, run this local check while the latest reading is fresh.
+For example, collect with `--watch 60` in one terminal and check in another.
+
+```bash
+autohedge dex --chain ethereum --pair 0xB4e16d0168e52d35CaCD2c6185b44281Ec28C9Dc --check-liquidity
+```
+
+The check compares reported USD liquidity with the median of the previous
+five samples. A drop of at least 20% triggers a research alert by default.
+Use `--drop-pct 30` to change the threshold. The check runs once, reads
+SQLite offline and places no orders. See the [liquidity screen](DEVELOPMENT.md#phase-3-liquidity-screen)
+for historical replay and limitations.
+
+## Attach local news to alerts
+
+After collecting news and market data, add `--with-news` to either
+screen. Use the same working directory as the collectors.
+
+```bash
+autohedge market --symbol BTCUSDT --check-flow --with-news --news-term BTC --news-term Bitcoin
+autohedge dex --chain ethereum --pair 0xB4e16d0168e52d35CaCD2c6185b44281Ec28C9Dc --check-liquidity --with-news --news-minutes 120
+```
+
+Only alerts trigger a local news lookup. The default lookback is 60 minutes.
+The report includes up to five headlines already received by the market
+cutoff. Timing and shared words alone cannot establish cause. See
+[news context](DEVELOPMENT.md#phase-3-news-context) for replay and filtering.
+
+## Classify matched news
+
+Use `--classify-news` with either anomaly check to request one batch
+from an explicitly configured sentiment model. For example, with a
+running local Ollama server and an installed `llama3.1` model, run
+
+```bash
+AUTOHEDGE_MODEL_SENTIMENT=ollama_chat/llama3.1 autohedge market --symbol BTCUSDT --check-flow --classify-news --news-term BTC --news-term Bitcoin
+```
+
+Only alerts with matching news trigger inference. Each classification
+links to the original source and includes relevance, sentiment, asset
+tickers, possible impact and uncertainty. A hosted model receives the
+matched article excerpts and market identifiers and may incur charges.
+Keep `--with-news` alone for offline use. See [classification settings](DEVELOPMENT.md#phase-3-news-classification)
+for model selection, budget checks and error handling.
+
+## Compare news classifiers
+
+[Deutsche Schritt-für-Schritt-Anleitung mit Ollama und Cloud-Modellen](MODELLVERGLEICH.md)
+
+Run the offline demo, then compare installed Ollama models against the
+same five synthetic news examples. Open the saved HTML in a browser.
+
+```bash
+autohedge compare --demo
+autohedge compare -m ollama_chat/qwen2.5:3b -m ollama_chat/llama3.2:3b --repeat 3 --format html > comparison.html
+```
+
+Choose models explicitly. Hosted models receive the excerpts and can
+incur charges. Use `--headline "…"` for one custom headline or `--cases`
+with a file like [examples.json](autohedge/news/examples.json). The
+[comparison protocol](DEVELOPMENT.md#model-comparison) explains scoring.
 
 ## Contributing
 
-Contributions are welcome. See [Contributing Guidelines](CONTRIBUTING.md) for details.
+Run checks locally before pushing. This fork has no automated GitHub Actions checks.
 
 1. Fork the repository
 2. Create a feature branch (`git checkout -b feature/AmazingFeature`)
-3. Commit changes (`git commit -m 'Add some AmazingFeature'`)
+3. Run `./scripts/check.sh` and commit changes (`git commit -m 'Add some AmazingFeature'`)
 4. Push to the branch (`git push origin feature/AmazingFeature`)
 5. Open a Pull Request
 

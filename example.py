@@ -1,6 +1,6 @@
-from autohedge import AutoHedge  # loads .env from project root
+from autohedge import AutoHedge
 
-# Initialize the trading system (tickers are derived from the task by the director)
+# Initialize the research system (tickers are derived from the task by the director)
 trading_system = AutoHedge(
     name="swarms-fund",
     description="Private Hedge Fund for Swarms Corp",

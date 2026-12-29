@@ -5,23 +5,574 @@ AI-generated analysis, not executed brokerage/chain transactions. Although
 Solana signing helpers exist in `autohedge/tools/ultra_tools.py`, they are NOT
 attached to the main agents. Do not put real wallet credentials into the repo.
 
-## Initial setup
+## Phase 1 foundation
 
-Use Python 3.10+ and a virtual environment. Install project dependencies with
-`pip install -e .`. Copy `.env.example` to `.env` and provide
-`OPENAI_API_KEY` for model access and `EXA_API_KEY` for Exa web search.
-`JUPITER_API_KEY` is needed only when using standalone Jupiter helpers.
-For research, leave `SOLANA_PRIVATE_KEY` empty.
+PR #1 (merged as `9027880`) moved agent construction and timestamps into
+each analysis cycle. The previous `AutoHedge` object still returned a
+cumulative conversation. Each call now returns only its own messages.
+`conversation` holds the most recent successful result and is cleared
+when another call starts. Use one instance per concurrent caller.
 
-## Test the agent lifecycle without external services
+`AutoHedge.run(task)` calls a `ResearchProvider.analyze(task)` once. The
+default `SwarmsProvider` builds fresh agents, delegates model routing to
+Swarms' LiteLLM backend and requests final text. This preserves the
+existing prompts and handoffs without a second completions client.
+The legacy list, dict and string output paths still use Swarms Conversation.
+Only the research interface is replaceable today.
 
-```bash
-python -m unittest discover -s tests -v
+```python
+from autohedge import AutoHedge, ResearchConfig, SwarmsProvider
+
+config = ResearchConfig(sentiment="ollama_chat/llama3.1")
+system = AutoHedge(provider=SwarmsProvider(config))
 ```
 
-The lifecycle regression tests stub the Swarms agent, need no API credentials
-and never sign or send transactions. They verify the per-cycle agent factory
-and current timestamp. They do not prove market performance or live trading.
+### Configuration
+
+Install this checkout with `python -m pip install -e .`. The default
+constructor loads `.env` without replacing exported values, then reads
+settings once. An injected provider owns its configuration. Set credentials
+in the process when injecting one. Keep secrets out of Git and prompts.
+
+| Provider | Example LiteLLM ID | Configuration |
+| --- | --- | --- |
+| OpenAI | `gpt-4.1` | `OPENAI_API_KEY` |
+| Anthropic | `anthropic/claude-sonnet-4-20250514` | `ANTHROPIC_API_KEY` |
+| Gemini | `gemini/gemini-2.5-flash` | `GEMINI_API_KEY` |
+| DeepSeek | `deepseek/deepseek-chat` | `DEEPSEEK_API_KEY` |
+| Ollama | `ollama_chat/llama3.1` | Running server, optional `OLLAMA_API_BASE` |
+
+`AUTOHEDGE_MODEL_<ROLE>` overrides `AUTOHEDGE_MODEL`, which overrides
+built-in defaults. Roles are DIRECTOR, SENTIMENT, QUANT, RISK and
+EXECUTION. Defaults are `gpt-4.1` except SENTIMENT (`gpt-4o-mini`).
+Set the global model for an all-local team and remove cloud overrides.
+Empty IDs are errors. IDs are syntax checked. Availability, credentials
+and tool support depend on the provider. Use a tool-capable director for
+handoffs. Other LiteLLM provider/model identifiers follow the same route.
+In text mode, set `AUTOHEDGE_ENABLE_EXA=true` and `EXA_API_KEY` to allow
+paid web search for sentiment only. Exa sends search queries externally.
+
+Swarms chooses process-wide settings on first import. The factory defaults
+to LiteLLM, telemetry off and Swarms logging off to avoid verbose provider
+tracebacks. Pre-existing settings and imports take precedence.
+Each agent uses one loop, a 60-second model request timeout, zero configured
+model retries and one tool attempt. A cycle can involve multiple agents.
+The timeout applies to individual requests. See model budgets below.
+Provider exceptions and empty results fail the cycle with `ResearchError`.
+Text, including tool errors, remains unverified. No output is a trade signal.
+The default tool registry exposes only token search and price lookup.
+Legacy signing helpers remain callable directly outside this workflow.
+
+### Structured research with selected specialists
+
+By default `run_structured` asks the director once. Choose a subset of
+specialists per question using the optional `specialists` argument. Each
+selected role makes one independent assessment before the director
+synthesizes the validated findings. The example uses synthetic data
+and can make three paid model requests. Each selected provider receives
+the question and source text. Keep private data out of the sources.
+
+```python
+from datetime import datetime, timezone
+from autohedge import AutoHedge
+from autohedge.analysis import Source
+
+now = datetime.now(timezone.utc)
+sample = Source(
+    source_id="demo:1",
+    observed_at=now,
+    received_at=now,
+    text="Synthetic example. Volume is unchanged over five minutes.",
+)
+report = AutoHedge().run_structured(
+    "Assess the volume change and its limitations",
+    [sample],
+    specialists=("quant", "risk"),
+)
+print(report.model_dump_json())
+```
+
+| Role | Focus |
+| --- | --- |
+| `sentiment` | News relevance, affected assets and sentiment |
+| `quant` | Numerical trends and unusual measurements |
+| `risk` | Downside, liquidity and data quality |
+| `execution` | Hypothetical fill feasibility, slippage and costs |
+
+The caller controls the order. Repeated or unknown roles are rejected
+before any model request. The built-in Swarms agents have no tools in
+structured mode, even when Exa is configured. The text API and CLI keep
+their existing Swarms delegation behavior. Custom providers receive the
+role and output contract in each prompt through `analyze(task)`.
+
+Version 1 uses application-generated UTC timestamps. A successful result
+has status `ok`, an assessment, model-reported uncertainty in [0, 1] and
+citations identified by unique input IDs. Observation and receipt times
+come from the input. IDs must match the supplied set. This validates the
+references, but cannot verify that the assessment is factually correct.
+Duplicate input IDs, reversed times, naive timestamps and future data
+are rejected before a model request. The caller must enforce data freshness.
+
+An empty source list skips the model. Both empty evidence and a model
+abstention (JSON null) give `insufficient_evidence`. Malformed output and
+unrecognized citations give `invalid_response`. Provider failures give
+`provider_error`. A spending restriction gives `budget_blocked`. Failure
+states identify the failing role in `failed_role` when available and
+omit all assessments. The first failure stops the remaining requests.
+Already completed calls still count toward the budget.
+
+Successful reports contain the director assessment and a `specialists`
+array with each requested role's own assessment, uncertainty, citations
+and timestamp. The application assigns the role and attaches these
+records. Only the director receives other agents' findings. They remain
+interpretations and cannot be cited as sources. Structured results stay
+separate from conversation history and never enter an execution path.
+
+### Model usage and budgets
+
+The built-in Swarms provider accounts for director and specialist calls,
+including parallel handoffs. Run `autohedge --usage` for JSON totals by
+UTC day, agent, model and status. This command makes no model requests.
+The ledger stores token counts and USD estimates without prompts,
+responses or keys. Custom providers must implement their own controls.
+
+- Set `AUTOHEDGE_DAILY_USD` and/or `AUTOHEDGE_MONTHLY_USD` to nonnegative
+  decimal USD values with up to nine fractional digits. Both are unset
+  by default. Zero blocks priced models. Local Ollama is assumed to cost
+  zero on loopback. Remote Ollama endpoints and explicit cloud tags are
+  unpriced. Exa is disabled under any limit because search has separate fees.
+- The default SQLite file is `.autohedge/usage.sqlite3` relative to the
+  working directory. Use the same absolute `AUTOHEDGE_USAGE_DB` path and
+  limits for all processes sharing a budget. Keep it on persistent local
+  storage. Changing or deleting the file starts a separate budget. An
+  unavailable ledger aborts the request.
+- Before a model call, one SQLite transaction checks both caps and reserves
+  the full advertised input window plus the agent output limit at the
+  highest listed LiteLLM text rates. This can block a short request to a
+  large-context model. On success, reported token counts replace this hold
+  with an `estimated` charge. The UTC date at reservation determines the
+  accounting period. Crashes (`reserved`) and incomplete counts
+  (`unconfirmed`) retain the hold. Unknown prices (`unpriced`) show null
+  USD and block further paid calls under an applicable limit.
+- Rates, context limits and token usage depend on provider metadata.
+  Estimates exclude provider-specific charges, hardware and taxes. Set
+  hard financial caps with the provider. A budget denial raises
+  `BudgetError` on the text path, even if a delegated agent was blocked.
+
+### Local analysis cache
+
+`AUTOHEDGE_CACHE_TTL_SECONDS` defaults to 0 (off). A positive value enables
+up to 64 successful structured responses per AutoHedge instance in memory.
+The key includes the research configuration, ordered roles, question, schema,
+source IDs, times and text. A hit returns `cached=true` with the original
+generation time and no additional model charge. Use a short TTL appropriate
+for the data. A fresh instance starts empty. Text requests, Exa-enabled
+research, errors and abstentions are never cached.
+
+### Offline verification
+
+Run the checks in the activated project environment before pushing or
+merging. This fork runs tests locally or in the development container.
+It ships no GitHub Actions workflows, including scheduled jobs, automatic
+release publishing and PR automation. Keep Python dependency updates
+enabled through Dependabot. Adding new workflows can start hosted runners
+again if Actions is enabled in the repository settings.
+
+```bash
+./scripts/check.sh
+```
+
+Unit tests run with the standard library. Integration tests require the
+installed project. They block socket connections, exercise real Swarms
+and LiteLLM routing with simulated completions and intercept Ollama HTTP.
+They verify message isolation, timeouts, failures and tool boundaries.
+They do not demonstrate provider availability, strategy returns or fills.
+
+## Phase 2 news collection
+
+Install the checkout again after updating to pick up `defusedxml`. Run
+`autohedge news` for one pass, or `autohedge news --watch 300` for a foreground
+process with a five-minute pause between passes. Stop with Ctrl+C. Repeat
+`--feed NAME` to choose a subset. Collection and local inspection use no
+model keys. Respect each publisher's terms and request limits.
+
+| Name | HTTPS destination | Selection |
+| --- | --- | --- |
+| `coindesk` | `www.coindesk.com` | Default |
+| `blockbeats` | `api.theblockbeats.news` | Explicit opt-in |
+| `fed` | `www.federalreserve.gov` | Default |
+| `ethereum` | `blog.ethereum.org` | Default |
+| `sec` | `www.sec.gov` | Explicit opt-in |
+
+For the SEC provide an identifying `AUTOHEDGE_SEC_USER_AGENT` with a
+contact email in the environment, then use `autohedge news --feed sec`.
+Only the SEC request receives this value. The Block is deferred until feed
+access and reuse terms have been checked. The Ethereum feed uses the English path
+`/en/feed.xml` directly. CoinDesk, the Fed and Ethereum were verified
+with live data and form the default selection. Use `--feed blockbeats`
+to try the original feed explicitly. The development proxy rejected that host.
+The alternative host `api.blockbeats.cn` returned "Invalid App Key" for the
+same path, so the collector does not send requests to it.
+SEC still needs an identifying contact to test.
+
+### Collection behavior
+
+- Each pass makes at most one GET per selected feed with a 15-second
+  network inactivity timeout. Requests use identity encoding, no redirects
+  and a 2 MiB response limit. The collector does not visit article URLs.
+  It rejects DTDs and parses inline markup as text.
+- Each checked feed emits one JSON line with the check time and result.
+  Successful snapshots report new rows, duplicates, skipped entries and
+  the newest usable publication time. A one-shot pass exits 1 if any feed
+  failed. Other feeds still run. Watch mode requires a pause of at least
+  60 seconds and honors Retry-After for HTTP 429 and 503 in the current
+  process. The fallback delay for these statuses is five minutes.
+- The collector supports RSS 2.0 and Atom. Items require a title and an
+  explicit, timezone-aware publication timestamp no later than receipt.
+  An Atom update time alone cannot establish publication. A feed with no
+  usable items reports an error. Complete snapshots save ETag and
+  Last-Modified with the rows for conditional requests after restarts.
+- Deduplication uses the article URL across feeds, stripping fragments,
+  UTM, gclid and fbclid. GUIDs are scoped to a feed. Without either field
+  the key derives from feed, publication time and title. The first stored
+  copy wins. Revisions and syndicated copies with unrelated URLs and IDs
+  require separate handling.
+
+### Local inspection and research
+
+The default path is `.autohedge/news.sqlite3` relative to the working
+directory. Set `AUTOHEDGE_NEWS_DB` or pass `--db PATH` for a persistent
+location. Run `autohedge news --latest 10` to print the most recent rows
+without making network requests. Choose one database path for the
+collector and readers. There is no automatic expiration.
+
+```python
+from datetime import datetime, timezone
+from pathlib import Path
+from autohedge.news import NewsStore
+
+store = NewsStore(Path(".autohedge/news.sqlite3"))
+cutoff = datetime.now(timezone.utc)
+items = store.recent(limit=10, as_of=cutoff)
+sources = [item.as_source() for item in items]
+```
+
+A replay sees only rows both published and received at or before the
+cutoff. First-run backfills are unavailable before their local receipt.
+`as_source()` carries the stable ID, feed name, title, summary and UTC
+times into the structured research API. A separate call to
+`run_structured` sends this evidence to the selected models and may incur
+charges. Selection, freshness and the correctness of news claims remain
+the caller's responsibility.
+
+## Phase 2 market data
+
+Install the checkout again to pick up `websockets`. The collector uses the
+[public Binance Spot stream](https://github.com/binance/binance-spot-api-docs/blob/master/web-socket-streams.md)
+at `wss://data-stream.binance.vision/ws/<lowercase-symbol>@aggTrade`.
+The network must allow WebSocket upgrades over TLS on port 443. Local tests
+cover WebSocket delivery and recovery. A live BTCUSDT check received three
+consecutive aggregate IDs and replayed all three from SQLite.
+
+- `autohedge market` waits for one new BTCUSDT aggregate trade. Use
+  `--symbol ETHUSDT` to change the pair and `--limit 10` to stop after ten
+  new rows. Duplicates do not count toward the limit.
+- `autohedge market --symbol ETHUSDT --watch` runs in the foreground until
+  interrupted or a terminal failure. Monitor disk usage during long runs.
+  The database grows without automatic retention.
+- `autohedge market --symbol ETHUSDT --latest 10` reads local rows newest
+  first without a connection. Pass `--db PATH` to override the default
+  `.autohedge/market.sqlite3` for collection or inspection.
+
+Each JSON line on stdout represents an aggregate trade for one taker order.
+Price (quote per base unit) and quantity (base units) retain the original
+decimal strings. When the buyer is the maker, the taker side is `sell`.
+The key is the symbol and aggregate ID. Repeated IDs preserve the first
+receipt. Trade, exchange event and local receipt times are Unix milliseconds
+in UTC. For historical analysis, `TradeStore.recent(symbol, limit, as_of_ms=t)`
+requires both the exchange event and the local receipt to be at or before
+`t`. Keep the machine clock synchronized.
+
+The collector writes gap and reconnect notices to stderr. Forward jumps in
+aggregate IDs trigger a warning, including across restarts. There is no
+automatic backfill. Treat intervals with gaps as incomplete. A trade more
+than 30 seconds old, an event over five seconds ahead, malformed data or
+30 seconds without a frame causes a reconnect. Quiet pairs can reach the
+same timeout. Retry delays are 1, 2, 4, 8 and 16 seconds. A new trade after
+60 seconds on a connection resets the retry counter. HTTP 4xx responses
+stop collection immediately. The collector uses no models, account endpoints
+or order APIs.
+
+### DEX Screener snapshots
+
+`autohedge dex --chain CHAIN --pair POOL` makes one public HTTPS GET to
+[`api.dexscreener.com/latest/dex/pairs/{chainId}/{pairId}`](https://docs.dexscreener.com/api/reference).
+Use a lowercase chain ID and the address of a specific liquidity pool.
+The collector normalizes 20-byte EVM addresses to lowercase and preserves
+case for Base58 addresses of 32–44 characters. These checks cover format
+only. Verify pool and token identities independently. The collector has no
+wallet access and needs no API key or model service.
+
+- A successful request must yield one matching pool with a positive native
+  price. Each JSON line records chain, DEX, pool, base and quote addresses,
+  native and USD prices, USD liquidity, five-minute and 24-hour volume,
+  five-minute price change in percent and five-minute buy and sell counts.
+  Decimal metrics are strings. Unavailable optional metrics are JSON
+  `null`. Rolling windows overlap, so adding them double-counts activity.
+- `received_ms` is the local UTC Unix time in milliseconds after reading
+  the response. The upstream data may have been cached. Pool creation time
+  cannot establish the age of a quote. Each poll records a separate
+  observation, even when values repeat.
+- Use `--latest N` to read the newest 1–10000 local observations offline.
+  For point-in-time queries, `SnapshotStore.recent(chain, pair, limit,
+  as_of_ms=t)` includes only rows received by `t`. SQLite defaults to
+  `.autohedge/dex.sqlite3`. Use `--db PATH` for another location and plan
+  for disk growth during continuous collection.
+- `--watch SECONDS` waits 30–86400 seconds between successful requests.
+  Each request has a 15-second network inactivity timeout, a 512 KiB body
+  limit and no redirects. A failed request, including HTTP 429, stops the
+  run with a diagnostic on stderr and exit code 1. Respect provider limits
+  before restarting. No stale row is emitted as a fresh observation.
+
+The README's Ethereum example returned a live Uniswap WETH/USDC snapshot.
+Its addresses, metrics and receipt time matched the offline SQLite replay.
+
+## Phase 3 liquidity screen
+
+Run `autohedge dex --chain CHAIN --pair POOL --check-liquidity` against
+the collector's existing SQLite file. Use `--db PATH` if needed. This is
+a one-shot, read-only check. It requires no network, LLM or API key. It
+writes a JSON report to stdout and leaves the observations unchanged.
+
+The `dex_liquidity_drop_v1` rule uses the six most recent receipts at or
+before the evaluation time. The default cutoff is the local clock. For
+reproducible replay, pass `--as-of-ms T` with a UTC Unix timestamp in
+milliseconds, for example a prior report's `as_of_ms`. The chain, pool
+and list of receipt times (newest first) identify the source rows.
+
+1. Require one DEX and consistent base and quote addresses throughout.
+   Each interval must be 30–120 seconds inclusive. The newest receipt
+   must be at most 120 seconds old at the cutoff. Missing or invalid
+   liquidity, an incomplete window or a zero median prevents evaluation.
+2. Take the median of the **five earlier** USD liquidity readings. The
+   median reduces the influence of a single outlier. Compare the latest
+   value to that reference with decimal arithmetic before rounding.
+3. Return `alert` when the decline reaches `--drop-pct` (an integer from
+   1 through 100, default 20), otherwise return `normal`. The signed
+   `change_pct` is rounded to six decimal places for display. A reported
+   zero against a positive reference is a 100% drop. Both successful
+   outcomes exit 0. Check the JSON status to tell them apart.
+4. An unusable window returns `unavailable` with a reason and exits 1.
+   A missing database or SQLite failure emits a diagnostic on stderr and
+   exits 1. The check never creates a missing database.
+
+The 20% threshold and five-observation baseline are initial research
+settings. They have no measured false-positive rate yet. Several polls
+may reflect one cached quote. Asset repricing can lower USD liquidity
+without a withdrawal, and a sustained change can enter the rolling
+baseline. An alert alone cannot establish an on-chain event or authorize
+a trade. Repeating the check can return the same alert.
+
+## Phase 3 Binance flow screen
+
+`autohedge market --symbol BTCUSDT --check-flow` runs once against the
+existing SQLite file in read-only mode. Pass `--db PATH` for a custom
+location. No network request, model call or order is involved. The JSON
+report uses rule `binance_spot_flow_v1`. Reproduce a report by passing
+its `as_of_ms` to `--as-of-ms` and using the same symbol, data and thresholds.
+
+### Windows and evidence
+
+The cutoff defaults to the current UTC Unix time in milliseconds. Both
+exchange event time and local receipt must be at or before that cutoff.
+The screen floors the cutoff to a UTC 30-second boundary. It groups by
+exchange trade time into six consecutive half-open intervals ending at
+that boundary. A trade exactly on a boundary belongs to the next window.
+
+For coverage, require a trade before the first window and another at or
+after the last window's end. These two trades contribute no volume. Their
+aggregate IDs bracket the evidence for the selected symbol. IDs must be
+consecutive in trade-time order and adjacent trades at most 30 seconds
+apart. Missing coverage, an empty window, invalid quantities or unknown
+taker sides yield `unavailable` with a reason and exit code 1. Just after a
+boundary the next trade may still be in transit. Quiet pairs may never
+satisfy coverage. A missing database produces a diagnostic on stderr.
+
+### Research alerts
+
+The arrays `aggregate_counts` and `base_volumes` run from oldest to newest.
+Each aggregate contributes its base quantity once. For BTCUSDT this is BTC.
+A buyer taking liquidity counts toward buys and a seller taking liquidity
+toward sells. These are executed trades, independent of resting book depth.
+
+- `volume_spike` requires the final window to reach at least three times
+  the median volume of the five preceding windows. Change the multiple
+  with `--volume-multiple N` (integer, 2–1000).
+- `buy_pressure` or `sell_pressure` requires a single taker side to account
+  for at least 80% of the final window's volume. Set `--taker-pct PCT`
+  (integer, 51–100) to change that threshold. Require at least five
+  aggregate trades and volume at least equal to the prior median to
+  limit alerts on small samples.
+
+The screen compares decimal amounts before rounding shares and ratios for
+display. A successful evaluation exits 0. Inspect `status` for `normal` or
+`alert` and `alerts` for every triggered rule. These thresholds are initial
+research settings. Short windows can be noisy and a few large orders can
+dominate the result. Predictive value and false-positive rates remain
+unmeasured. Repeating the check can return the same alert.
+
+## Phase 3 news context
+
+Use `--with-news` on `market --check-flow` or `dex --check-liquidity`.
+The original market report remains intact. A new `news_context` object
+reports the outcome. The lookup opens the news database read-only and
+never visits article links or calls a model. Choose a file with
+`--news-db PATH`, then `AUTOHEDGE_NEWS_DB` or the default
+`.autohedge/news.sqlite3`. The separate `--db` option still selects
+the market database.
+
+The time window starts `--news-minutes` before the market cutoff
+(default 60, range 1–1440). AutoHedge requires both publication and
+first local receipt within the window, with publication no later than
+receipt. It excludes articles first fetched after the cutoff even when
+their original publication was earlier.
+
+- For Binance the cutoff is the exclusive end of the completed trade
+  window. The last eligible instant is one microsecond before it.
+- For DEX Screener the cutoff is the inclusive receipt time of the
+  newest snapshot in the comparison. The actual change may have occurred
+  earlier. The local receipt cannot establish when it happened on-chain.
+
+For replay, reuse the market report's `as_of_ms`, thresholds, news
+settings and original local data. The context includes the exact inclusive
+UTC boundaries. The time of a later replay never extends the lookup.
+The Python helper `autohedge.news.context.news_context(report, path,
+minutes=60, terms=("BTC", "Bitcoin"))` accepts either original report.
+
+Without a term filter the only matching criterion is time. Repeat
+`--news-term` for alternative literal words or phrases (at most ten,
+each up to 80 characters). Matching ignores case, checks word boundaries
+in titles and summaries and runs before the five-item limit. A search
+for BTC therefore excludes WBTC. No automatic mapping from pool addresses
+to project names is assumed.
+
+| Context status | Meaning |
+| --- | --- |
+| `matched` | Up to five items, newest publication first. Each includes its source ID, feed, title, link, both timestamps and matched terms. `truncated` indicates additional matches. |
+| `empty` | No eligible items in the local store. Feed coverage may be incomplete or stale. |
+| `skipped` | No market alert. The news database was never opened. |
+| `unavailable` | The CLI could not read the requested context. It preserves the alert and exits 1. |
+
+When publication times tie, later receipts come first, then descending
+source IDs. Headlines are untrusted publisher text. A match does not
+establish relevance, sentiment, causation or a trading opportunity.
+
+## Phase 3 news classification
+
+`--classify-news` includes the local news lookup on `market --check-flow`
+and `dex --check-liquidity`. It accepts the same news options and
+historical cutoffs. The Python equivalent is `news_context(report, path,
+classify=True)`. Plain `--with-news` remains offline. An alert with at
+least one match is required before requesting a model.
+
+Set `AUTOHEDGE_MODEL_SENTIMENT` or the global `AUTOHEDGE_MODEL` in the
+process or private `.env`. The sentiment override takes precedence.
+This feature requires explicit model selection to avoid silently using a
+paid default. For local inference, start Ollama with the selected model
+installed and set the sentiment ID to `ollama_chat/llama3.1` or another
+installed chat model. Check that `OLLAMA_API_BASE` targets the intended
+server. A model running on a personal computer is only accessible from
+processes that can reach that computer.
+
+The tool-free Swarms sentiment role receives one batch of up to five
+articles, even if Exa is enabled for interactive research. The prompt
+includes the market identifiers, rule, alert labels where available,
+news cutoff, feed names, timestamps, up to 300 title characters and up
+to 1,200 summary characters per article. The lookup never follows article
+links. Only use a provider authorized to receive this data. The existing
+model ledger and daily and monthly budgets apply. Repeating the command
+can trigger another billable request. No classification cache is used.
+
+### Reading the report
+
+Look for `news_context.classification` on a completed lookup. A successful
+batch has `status=ok`, schema version 1, the selected model, UTC generation
+time and one item per article. Join each item to the local news context by
+`source_id`. The application assigns the source ID after checking that all
+article indexes appear exactly once. A missing, repeated or invented index
+invalidates the entire batch.
+
+| Field | Interpretation |
+| --- | --- |
+| `relevance` | High, medium, low, unrelated or unknown for the monitored market |
+| `sentiment` | Positive, negative, neutral, mixed or unknown |
+| `assets` | Up to ten distinct uppercase ticker candidates, possibly empty |
+| `potential_impact` | Short hypothesis about market effects |
+| `uncertainty` | Model estimate from 0 (certain) to 1 (unknown) |
+| `text_truncated` | Whether the input title or summary was shortened |
+
+No alert skips the lookup. An empty lookup skips inference. A failed
+classification keeps the original alert and matches, emits a status and
+exits 1. Possible statuses are `not_configured`, `configuration_error`,
+`budget_blocked`, `provider_error`, `invalid_response` and
+`insufficient_evidence` (the model returned JSON null). The classifier
+makes no automatic repair request.
+
+The cutoff limits which articles enter the prompt. Models can have
+knowledge acquired later, and a fresh classification can differ on replay.
+For historical evaluation preserve the original output and respect its
+`generated_at`. Schema validation cannot establish factual accuracy,
+asset identity, causation or confidence calibration. No classification
+changes the original alert or authorizes an order.
+
+## Model comparison
+
+`autohedge compare` takes one or more explicit `--model` IDs or the
+offline `--demo`. It never changes the configured production model.
+Use `--format text`, `--format json` or `--format html`. Each real run
+invokes the existing classifier with a fixed UTC time, volume spike and
+market symbol. Keep the case order and batch size consistent. The default
+BTCUSDT cases are synthetic examples with illustrative reference labels.
+For another market specify `--symbol` plus `--headline` or `--cases`.
+
+The comparator sends only the article fields to the classifier alongside
+the common market scenario. Reference labels stay with the scorer.
+Each model processes the same ordered batches of up to five articles for
+1–10 trials. The valid count covers all planned items. Each accuracy
+denominator counts all planned labeled items across trials, including
+failed and skipped predictions. Exact matches require equal sentiment,
+relevance and asset sets. Review the impact text and uncertainty manually.
+Use independent human labels before drawing conclusions.
+
+The JSON report retains per-batch timing, usage, validated answers and
+failures. `model_ms` measures time inside the metered agent call, including
+provider latency. `elapsed_ms` includes local orchestration and accounting.
+The median uses successful model requests only. Different batch lengths,
+cold starts and provider caching can affect comparisons. Cost totals use
+only this run's settled estimates. Missing pricing or missing token
+counts leave the estimate unknown. Standard ledger budgets apply.
+A provider or budget failure stops the affected candidate. Partial runs
+exit 1 and retain the other results. Invalid arguments exit 2.
+See [MODELLVERGLEICH.md](MODELLVERGLEICH.md) for examples in German.
+
+## Prioritized work
+
+1. **Phase 1 verification** — compare estimates with actual provider
+   invoices before relying on budgets in continuous operation.
+2. **Phase 2 follow-up** — revisit BlockBeats access and supply an SEC
+   contact before testing the optional news feeds.
+3. **Phases 3–4** — evaluate the liquidity and flow screens on longer
+   histories. Compare local classifications with human-reviewed news
+   examples and check uncertainty calibration before using scores for
+   escalation. Keep transfers, swaps and pool liquidity events distinct.
+4. **Phase 5** — aggregate evidence into expiring signals with invalidation
+   conditions. Default to NO TRADE on missing or conflicting evidence.
+5. **Phase 6** — gate every simulated order with independent deterministic
+   limits, freshness and token checks, idempotency and a kill switch.
+   Model fees, slippage and latency. Compare walk-forward out-of-sample
+   results with simple rules and buy-and-hold.
+6. **Phase 7** — add operational monitoring, alerts and deployment.
+   Live execution requires a separate security review and explicit activation.
 
 ## Development safety requirements
 

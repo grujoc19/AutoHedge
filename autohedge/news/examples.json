@@ -1,0 +1,27 @@
+[
+  {
+    "title": "Bitcoin funds report record net inflows",
+    "summary": "Demand for BTC exceeded new issuance for the fifth day in a row.",
+    "expected": {"relevance": "high", "sentiment": "positive", "assets": ["BTC"]}
+  },
+  {
+    "title": "Major exchange suspends Bitcoin withdrawals after a breach",
+    "summary": "The exchange confirmed that customer BTC balances were affected.",
+    "expected": {"relevance": "high", "sentiment": "negative", "assets": ["BTC"]}
+  },
+  {
+    "title": "Bitcoin trading volume unchanged",
+    "summary": "BTC spot prices and turnover stayed flat throughout the session.",
+    "expected": {"relevance": "high", "sentiment": "neutral", "assets": ["BTC"]}
+  },
+  {
+    "title": "Bitcoin adoption grows as miners report mounting losses",
+    "summary": "More shops accept BTC. At the same time miners are selling BTC to cover costs.",
+    "expected": {"relevance": "high", "sentiment": "mixed", "assets": ["BTC"]}
+  },
+  {
+    "title": "City publishes its new weekend bus timetable",
+    "summary": "The route numbers remain unchanged.",
+    "expected": {"relevance": "unrelated", "sentiment": "unknown", "assets": []}
+  }
+]

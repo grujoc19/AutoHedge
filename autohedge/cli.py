@@ -3,29 +3,23 @@ AutoHedge CLI — welcome screen and interactive REPL.
 """
 
 import argparse
+import json
 import sys
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
+from rich import box
+from rich.columns import Columns
 from rich.console import Console
 from rich.panel import Panel
 from rich.text import Text
-from rich.columns import Columns
-from rich import box
 
-from autohedge.env_loader import load_env, require_openai_key
-
-load_env()
-if not require_openai_key():
-    Console().print(
-        "[yellow]Warning: OPENAI_API_KEY not set. Set it in .env or export it.[/]"
-    )
+from autohedge import AutoHedge, ResearchError
 
 try:
-    from importlib.metadata import version as _version
-
-    VERSION = _version("autohedge")
-except Exception:
-    VERSION = "0.1.2"
+    VERSION = version("autohedge")
+except PackageNotFoundError:
+    VERSION = "development"
 
 console = Console()
 
@@ -56,7 +50,7 @@ def _get_recent_tasks() -> list[str]:
         return [
             ln.strip() for ln in lines[-MAX_RECENT:] if ln.strip()
         ]
-    except Exception:
+    except (OSError, UnicodeError):
         return []
 
 
@@ -68,8 +62,8 @@ def _append_recent(task: str) -> None:
             recent.remove(task)
         recent.append(task)
         RECENT_FILE.write_text("\n".join(recent[-MAX_RECENT:]))
-    except Exception:
-        pass
+    except (OSError, UnicodeError):
+        return
 
 
 def _welcome() -> None:
@@ -170,20 +164,18 @@ def run_repl() -> None:
         task = line
         _append_recent(task)
         try:
-            from autohedge import AutoHedge
-
             system = AutoHedge()
             console.print("[dim]Running...[/]")
             result = system.run(task=task)
             console.print(
                 Panel(
-                    str(result)[:2000],
+                    Text(str(result)[:2000]),
                     title="Result",
                     border_style="green",
                 )
             )
-        except Exception as e:
-            console.print(f"[red]Error: {e}[/]")
+        except (ValueError, ResearchError) as exc:
+            console.print(Text(f"Error: {exc}", style="red"))
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -201,6 +193,10 @@ Examples:
   autohedge help         Show this help
   autohedge --help       Show this help
   autohedge --version    Show version
+  autohedge compare --help  Compare news classifiers on fixed examples
+  autohedge news --help  Collect or inspect RSS and Atom news
+  autohedge dex --help     Collect or inspect DEX Screener pools
+  autohedge market --help  Collect or inspect Binance Spot trades
 """,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -211,17 +207,44 @@ Examples:
         version=f"%(prog)s {VERSION}",
         help="Show program version and exit.",
     )
+    parser.add_argument(
+        "--usage",
+        action="store_true",
+        help="Print daily model usage and USD estimates as JSON.",
+    )
     return parser
 
 
 def main() -> None:
     """Entry point for the AutoHedge CLI."""
+    if sys.argv[1:2] == ["compare"]:
+        from autohedge.news.compare import main as compare_main
+
+        sys.exit(compare_main(sys.argv[2:]))
+    if sys.argv[1:2] == ["dex"]:
+        from autohedge.dex import main as dex_main
+
+        sys.exit(dex_main(sys.argv[2:]))
+    if sys.argv[1:2] == ["market"]:
+        from autohedge.market import main as market_main
+
+        sys.exit(market_main(sys.argv[2:]))
+    if sys.argv[1:2] == ["news"]:
+        from autohedge.news.collector import main as news_main
+
+        sys.exit(news_main(sys.argv[2:]))
     parser = _build_parser()
     # Treat bare "help" as --help (e.g. "autohedge help")
     if len(sys.argv) == 2 and sys.argv[1].lower() == "help":
         parser.print_help()
         sys.exit(0)
-    parser.parse_args()  # exits on --help / --version
+    if parser.parse_args().usage:
+        from autohedge.costs import Ledger
+        from autohedge.env_loader import load_env
+
+        load_env()
+        print(json.dumps(Ledger().summary(), indent=2))
+        return
     run_repl()
     sys.exit(0)
 

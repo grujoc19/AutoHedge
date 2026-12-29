@@ -1,9 +1,11 @@
-swarms
-pydantic
+swarms>=18.0.1,<19
+pydantic>=2.0,<3
 loguru
 swarm-models
 fastapi 
 uvicorn 
 requests
 httpx
+defusedxml>=0.7.1,<1
+websockets>=15,<18
 solders
