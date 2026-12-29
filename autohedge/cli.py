@@ -194,6 +194,7 @@ Examples:
   autohedge --help       Show this help
   autohedge --version    Show version
   autohedge news --help  Collect or inspect RSS and Atom news
+  autohedge market --help  Collect or inspect Binance Spot trades
 """,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -214,6 +215,10 @@ Examples:
 
 def main() -> None:
     """Entry point for the AutoHedge CLI."""
+    if sys.argv[1:2] == ["market"]:
+        from autohedge.market import main as market_main
+
+        sys.exit(market_main(sys.argv[2:]))
     if sys.argv[1:2] == ["news"]:
         from autohedge.news.collector import main as news_main
 
