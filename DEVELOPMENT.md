@@ -199,7 +199,7 @@ model keys. Respect each publisher's terms and request limits.
 | Name | HTTPS destination | Selection |
 | --- | --- | --- |
 | `coindesk` | `www.coindesk.com` | Default |
-| `blockbeats` | `api.theblockbeats.news` | Default |
+| `blockbeats` | `api.theblockbeats.news` | Explicit opt-in |
 | `fed` | `www.federalreserve.gov` | Default |
 | `ethereum` | `blog.ethereum.org` | Default |
 | `sec` | `www.sec.gov` | Explicit opt-in |
@@ -209,9 +209,10 @@ contact email in the environment, then use `autohedge news --feed sec`.
 Only the SEC request receives this value. The Block is deferred until feed
 access and reuse terms have been checked. The Ethereum feed uses the English path
 `/en/feed.xml` directly. CoinDesk, the Fed and Ethereum were verified
-with live data. The BlockBeats host returned a proxy error in the
-development environment. For a pass limited to verified feeds run
-`autohedge news --feed coindesk --feed fed --feed ethereum`.
+with live data and form the default selection. Use `--feed blockbeats`
+to try the original feed explicitly. The development proxy rejected that host.
+The alternative host `api.blockbeats.cn` returned "Invalid App Key" for the
+same path, so the collector does not send requests to it.
 SEC still needs an identifying contact to test.
 
 ### Collection behavior
@@ -270,7 +271,7 @@ Install the checkout again to pick up `websockets`. The collector uses the
 [public Binance Spot stream](https://github.com/binance/binance-spot-api-docs/blob/master/web-socket-streams.md)
 at `wss://data-stream.binance.vision/ws/<lowercase-symbol>@aggTrade`.
 The network must allow WebSocket upgrades over TLS on port 443. Local tests
-cover WebSocket delivery and recovery. Live access remains unverified.
+cover WebSocket delivery and recovery. A live BTCUSDT check received three consecutive aggregate IDs and replayed all three from SQLite.
 
 - `autohedge market` waits for one new BTCUSDT aggregate trade. Use
   `--symbol ETHUSDT` to change the pair and `--limit 10` to stop after ten

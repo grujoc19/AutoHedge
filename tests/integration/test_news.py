@@ -208,6 +208,22 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(seen[FEEDS["sec"]], contact)
         self.assertNotIn("contact@", seen[FEEDS["fed"]])
 
+    def test_default_feeds_and_blockbeats_opt_in(self):
+        for args, feeds in (
+            ([], ["coindesk", "fed", "ethereum"]),
+            (["--feed", "blockbeats"], ["blockbeats"]),
+        ):
+            with (
+                self.subTest(args=args),
+                patch(
+                    "autohedge.news.collector.poll", return_value=[]
+                ) as poll_once,
+            ):
+                self.assertEqual(
+                    main(["--db", str(self.db), *args]), 0
+                )
+                self.assertEqual(poll_once.call_args.args[0], feeds)
+
     def test_watch_defers_rate_limited_feed_only(self):
         requests = []
 
