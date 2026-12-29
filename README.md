@@ -57,6 +57,19 @@ autohedge news --watch 300
 The last command polls until interrupted. See [news collection](DEVELOPMENT.md#phase-2-news-collection)
 for feed selection, network requirements, replay and limitations.
 
+## Collect public Binance Spot trades
+
+Collect five new aggregate trades for one symbol, then inspect them offline.
+
+```bash
+autohedge market --symbol BTCUSDT --limit 5
+autohedge market --symbol BTCUSDT --latest 5
+```
+
+The public market data stream requires no API key. The collector writes
+JSON lines and saves trades locally. See [market data](DEVELOPMENT.md#phase-2-market-data)
+for continuous collection, connection limits and gaps.
+
 ## Contributing
 
 Run checks locally before pushing. This fork has no automated GitHub Actions checks.

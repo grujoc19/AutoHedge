@@ -264,13 +264,49 @@ times into the structured research API. A separate call to
 charges. Selection, freshness and the correctness of news claims remain
 the caller's responsibility.
 
+## Phase 2 market data
+
+Install the checkout again to pick up `websockets`. The collector uses the
+[public Binance Spot stream](https://github.com/binance/binance-spot-api-docs/blob/master/web-socket-streams.md)
+at `wss://data-stream.binance.vision/ws/<lowercase-symbol>@aggTrade`.
+The network must allow WebSocket upgrades over TLS on port 443. Local tests
+cover WebSocket delivery and recovery. Live access remains unverified.
+
+- `autohedge market` waits for one new BTCUSDT aggregate trade. Use
+  `--symbol ETHUSDT` to change the pair and `--limit 10` to stop after ten
+  new rows. Duplicates do not count toward the limit.
+- `autohedge market --symbol ETHUSDT --watch` runs in the foreground until
+  interrupted or a terminal failure. Monitor disk usage during long runs.
+  The database grows without automatic retention.
+- `autohedge market --symbol ETHUSDT --latest 10` reads local rows newest
+  first without a connection. Pass `--db PATH` to override the default
+  `.autohedge/market.sqlite3` for collection or inspection.
+
+Each JSON line on stdout represents an aggregate trade for one taker order.
+Price (quote per base unit) and quantity (base units) retain the original
+decimal strings. When the buyer is the maker, the taker side is `sell`.
+The key is the symbol and aggregate ID. Repeated IDs preserve the first
+receipt. Trade, exchange event and local receipt times are Unix milliseconds
+in UTC. For historical analysis, `TradeStore.recent(symbol, limit, as_of_ms=t)`
+requires both the exchange event and the local receipt to be at or before
+`t`. Keep the machine clock synchronized.
+
+The collector writes gap and reconnect notices to stderr. Forward jumps in
+aggregate IDs trigger a warning, including across restarts. There is no
+automatic backfill. Treat intervals with gaps as incomplete. A trade more
+than 30 seconds old, an event over five seconds ahead, malformed data or
+30 seconds without a frame causes a reconnect. Quiet pairs can reach the
+same timeout. Retry delays are 1, 2, 4, 8 and 16 seconds. A new trade after
+60 seconds on a connection resets the retry counter. HTTP 4xx responses
+stop collection immediately. The collector uses no models, account endpoints
+or order APIs.
+
 ## Prioritized work
 
 1. **Phase 1 verification** — compare estimates with actual provider
    invoices before relying on budgets in continuous operation.
-2. **Phase 2 next** — verify BlockBeats and SEC access. Add
-   Binance WebSocket ingestion, stale data monitoring and DEX Screener
-   snapshots as independent, replayable data sources.
+2. **Phase 2 next** — verify live Binance, BlockBeats and SEC access.
+   Add replayable DEX Screener snapshots.
 3. **Phases 3–4** — run local anomaly detection before optional interpretation.
    Keep transfers, swaps and pool liquidity events distinct.
 4. **Phase 5** — aggregate evidence into expiring signals with invalidation
