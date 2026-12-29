@@ -117,6 +117,21 @@ Use `--drop-pct 30` to change the threshold. The check runs once, reads
 SQLite offline and places no orders. See the [liquidity screen](DEVELOPMENT.md#phase-3-liquidity-screen)
 for historical replay and limitations.
 
+## Attach local news to alerts
+
+After collecting news and market data, add `--with-news` to either
+screen. Use the same working directory as the collectors.
+
+```bash
+autohedge market --symbol BTCUSDT --check-flow --with-news --news-term BTC --news-term Bitcoin
+autohedge dex --chain ethereum --pair 0xB4e16d0168e52d35CaCD2c6185b44281Ec28C9Dc --check-liquidity --with-news --news-minutes 120
+```
+
+Only alerts trigger a local news lookup. The default lookback is 60 minutes.
+The report includes up to five headlines already received by the market
+cutoff. Timing and shared words alone cannot establish cause. See
+[news context](DEVELOPMENT.md#phase-3-news-context) for replay and filtering.
+
 ## Contributing
 
 Run checks locally before pushing. This fork has no automated GitHub Actions checks.

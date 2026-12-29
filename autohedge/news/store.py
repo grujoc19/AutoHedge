@@ -1,6 +1,7 @@
 """Append-only first sightings for time-correct research and replay."""
 
 import sqlite3
+from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,9 +17,19 @@ def _utc(dt: datetime) -> str:
     )
 
 
+def _item(row: sqlite3.Row) -> NewsItem:
+    values = dict(row)
+    for key in ("published_at", "received_at"):
+        values[key] = datetime.fromisoformat(values[key])
+    return NewsItem(**values)
+
+
 class NewsStore:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, read_only: bool = False):
         self.path = path
+        self.read_only = read_only
+        if read_only:
+            return
         path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
         with self._connect() as db:
             db.executescript("""
@@ -37,8 +48,17 @@ class NewsStore:
 
     @contextmanager
     def _connect(self):
+        target = (
+            self.path.resolve().as_uri() + "?mode=ro"
+            if self.read_only
+            else self.path
+        )
         with (
-            closing(sqlite3.connect(self.path, timeout=10)) as db,
+            closing(
+                sqlite3.connect(
+                    target, uri=self.read_only, timeout=10
+                )
+            ) as db,
             db,
         ):
             db.row_factory = sqlite3.Row
@@ -105,10 +125,24 @@ class NewsStore:
             """,
                 (cutoff, cutoff, limit),
             )
-            result = []
+            return [_item(row) for row in rows]
+
+    def between(
+        self, start: datetime, end: datetime
+    ) -> Iterator[NewsItem]:
+        """Yield items published and first received in an inclusive UTC interval."""
+        lower, upper = _utc(start), _utc(end)
+        if lower > upper:
+            raise ValueError("Invalid news interval")
+        with self._connect() as db:
+            rows = db.execute(
+                """
+                SELECT * FROM news
+                WHERE received_at BETWEEN ? AND ?
+                  AND published_at BETWEEN ? AND received_at
+                ORDER BY published_at DESC, received_at DESC, source_id DESC
+                """,
+                (lower, upper, lower),
+            )
             for row in rows:
-                values = dict(row)
-                for key in ("published_at", "received_at"):
-                    values[key] = datetime.fromisoformat(values[key])
-                result.append(NewsItem(**values))
-            return result
+                yield _item(row)
