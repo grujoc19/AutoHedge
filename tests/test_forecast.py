@@ -75,13 +75,21 @@ def series(now=NOW, *, bars=600, spike=False, drift=0.0):
     return rows
 
 
-def article(title, *, minutes=5, summary="", now=NOW, key=None):
+def article(
+    title,
+    *,
+    minutes=5,
+    summary="",
+    now=NOW,
+    key=None,
+    feed="coindesk",
+):
     at = datetime.fromtimestamp(now / 1000, timezone.utc) - timedelta(
         minutes=minutes
     )
     return NewsItem(
         key or title,
-        "coindesk",
+        feed,
         key or title,
         None,
         title,
@@ -120,7 +128,11 @@ class FakeMarket:
         self.price = price
         self.asked = []
 
-    def symbols(self, limit):
+    def symbols(self, limit, min_volume=0):
+        if limit is None:
+            # The complete market, here with one extra pair.
+            assert min_volume > 0
+            return [*self.symbols(4), "ACEUSDT"]
         return ["BTCUSDT", "ETHUSDT", "SOLUSDT", "ADAUSDT"][:limit]
 
     def bars(self, symbol, interval, limit, now_ms):
@@ -193,6 +205,9 @@ class MarketTests(unittest.TestCase):
         ]
         market = self.client(lambda _: httpx.Response(200, json=rows))
         self.assertEqual(market.symbols(2), ["BTCUSDT", "ETHUSDT"])
+        self.assertEqual(
+            market.symbols(None, 20), ["BTCUSDT", "ETHUSDT"]
+        )
 
     def test_running_candle_is_excluded(self):
         end = NOW // BAR_MS * BAR_MS
@@ -300,6 +315,26 @@ class EventTests(unittest.TestCase):
             with self.subTest(title=title, symbol=symbol):
                 self.assertEqual(
                     mentions(symbol, article(title)), expected
+                )
+
+    def test_announcement_titles_name_tickers_only(self):
+        for symbol, title, expected in (
+            ("ACEUSDT", "OKX to delist ACE spot trading pairs", True),
+            ("SDUSDT", "OKX to delist NAVX, SD and RVN", True),
+            ("REUSDT", "OKX to list RE (Re) for trading", True),
+            ("ONEUSDT", "OKX to delist ONE and SC", True),
+            ("AIUSDT", "OKX to list AI/USDT (Gensyn)", True),
+            ("AIUSDT", "OKX launches AI trading tools", False),
+            ("XRPUSDT", "OKX to list RLUSD (Ripple USD)", False),
+            ("SOLUSDT", "OKX to list JTO/SOL", False),
+            ("BTCUSDT", "OKX to delist WBTC", False),
+        ):
+            with self.subTest(title=title, symbol=symbol):
+                self.assertEqual(
+                    mentions(
+                        symbol, article(title, feed="okx-listings")
+                    ),
+                    expected,
                 )
 
     def test_ranking_and_cooldown(self):
@@ -600,6 +635,36 @@ class CycleTests(unittest.TestCase):
         self.assertLess(web["brier_with"], web["brier_without"])
         self.assertIn("Internet-Recherche", render(report))
 
+    def test_announced_small_coin_is_measured_and_forecast(self):
+        store = NewsStore(self.journal.path.with_name("news.db"))
+        title = "OKX to delist ACE spot trading pairs"
+        # An ordinary headline does not extend the scan.
+        store.save("coindesk", [article("ACE falls")], None, None)
+        quiet = FakeMarket(spikes=())
+        self.assertEqual(
+            self.cycle(quiet, FakeProvider(reply()), news=store)[
+                "measured"
+            ],
+            4,
+        )
+        store.save(
+            "okx-delistings",
+            [article(title, feed="okx-delistings")],
+            None,
+            None,
+        )
+        provider = FakeProvider(reply(item(p_up=0.05, p_down=0.8)))
+        result = self.cycle(quiet, provider, news=store)
+        self.assertEqual(result["measured"], 5)
+        (row,) = result["forecasts"]
+        self.assertEqual(
+            (row["symbol"], row["trigger"]), ("ACEUSDT", "news")
+        )
+        # Bad news is scored, but there are no short positions.
+        self.assertEqual(row["paper_usd"], 0)
+        self.assertIn(title, provider.prompts[0])
+        self.assertIn("okx-delistings", provider.prompts[0])
+
     def test_failed_research_falls_back_to_a_plain_forecast(self):
         provider = FakeProvider(reply())
         with patch(
@@ -806,6 +871,8 @@ class CliTests(unittest.TestCase):
                 ["--format", "text"],
                 ["--watch", "--report"],
                 ["--research", "--report"],
+                ["--exchange-news", "--report"],
+                ["--exchange-news", "--no-news"],
                 ["--research", "--max-searches", "0"],
             ):
                 with (

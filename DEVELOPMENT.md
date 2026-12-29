@@ -203,6 +203,8 @@ model keys. Respect each publisher's terms and request limits.
 | `fed` | `www.federalreserve.gov` | Default |
 | `ethereum` | `blog.ethereum.org` | Default |
 | `sec` | `www.sec.gov` | Explicit opt-in |
+| `okx-listings` | `www.okx.com` | Explicit opt-in |
+| `okx-delistings` | `www.okx.com` | Explicit opt-in |
 
 For the SEC provide an identifying `AUTOHEDGE_SEC_USER_AGENT` with a
 contact email in the environment, then use `autohedge news --feed sec`.
@@ -220,6 +222,45 @@ to try the original feed explicitly. The development proxy rejected that host.
 The alternative host `api.blockbeats.cn` returned "Invalid App Key" for the
 same path, so the collector does not send requests to it.
 SEC still needs an identifying contact to test.
+
+### Exchange announcements
+
+`autohedge forecast --exchange-news` adds both OKX feeds. They use the
+documented public endpoint without an account or key.
+
+- **Terms:** the [OKX API Agreement](https://www.okx.com/en-eu/help/okx-api-agreement)
+  (read on 29 December 2026) allows connecting your own language model. It
+  limits use to personal, non-commercial purposes and prohibits passing the
+  data on. Section 9.2 ties the license to an own OKX account, while 9.4
+  also covers public access without one. Decide whether this fits your use
+  before enabling it.
+- **Region:** OKX filters public responses by IP address. Tests ran from
+  the United States. Results in the EU can differ. OKX names
+  `eea.okx.com` as the API domain for EU accounts, which is not used here.
+- **Small coins:** announcements rarely concern the most traded pairs. The
+  scan therefore adds up to ten Binance pairs named in announcements of the
+  last hour if they traded at least 250,000 USDT in 24 hours. Real slippage
+  on such pairs can exceed the assumed 5 bps.
+- **Matching:** only tickers in the title count. OKX publishes no text
+  beyond the title. `--research` can look up the details.
+
+Other exchanges were checked and left out. KuCoin's terms prohibit
+systematic collection. Bybit's terms could not be retrieved. Binance offers
+announcements only with a personal API key. For Coinbase and Kraken no
+official announcement API was found.
+
+A look at 51 past announcements (June 2025 to December 2026) for coins that
+still trade on Binance, measured from ten minutes after publication over
+four hours and relative to BTC, before costs:
+
+| Category | Events | Median | Mean |
+| --- | --- | --- | --- |
+| Listings | 35 | +9 bps | +20 bps |
+| Delistings | 16 | -82 bps | -107 bps |
+
+Buying every listing would not cover 90 bps of costs. Delistings fell, but
+the paper account cannot sell short. The sample is small and omits coins
+that Binance has removed.
 
 ### Collection behavior
 
@@ -745,7 +786,8 @@ See [MODELLVERGLEICH.md](MODELLVERGLEICH.md) for examples in German.
 1. **Phase 1 verification** — compare estimates with actual provider
    invoices before relying on budgets in continuous operation.
 2. **Phase 2 follow-up** — revisit BlockBeats access and supply an SEC
-   contact before testing the optional news feeds.
+   contact before testing the optional news feeds. Check the coverage of
+   the OKX announcements from the EU.
 3. **Phase 3 completion** — feed DEX pool alerts into the forecast core,
    which already stores events once and links them to news. The flow screen has been
    [evaluated](#phase-3-flow-evaluation) and shows no usable edge on its

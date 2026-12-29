@@ -13,7 +13,7 @@ from pathlib import Path
 
 import httpx
 
-from autohedge.news.feeds import FEEDS, parse_feed
+from autohedge.news.feeds import ANNOUNCEMENTS, FEEDS, parse_feed
 from autohedge.news.store import NewsStore
 
 MAX_BYTES = 2 * 1024 * 1024
@@ -48,6 +48,8 @@ def collect(
     headers = store.headers(feed)
     headers["User-Agent"] = USER_AGENT
     headers["Accept-Encoding"] = "identity"
+    if feed in ANNOUNCEMENTS:
+        headers["Accept-Language"] = "en-US"
     if feed == "sec":
         contact = os.getenv("AUTOHEDGE_SEC_USER_AGENT", "").strip()
         if "@" not in contact:

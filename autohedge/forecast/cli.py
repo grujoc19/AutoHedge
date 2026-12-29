@@ -18,6 +18,7 @@ import httpx
 from autohedge.config import ResearchConfig
 from autohedge.forecast.events import (
     Features,
+    announced,
     measure,
     select,
 )
@@ -47,7 +48,7 @@ from autohedge.forecast.research import (
     investigate,
     supported,
 )
-from autohedge.news.feeds import NewsItem
+from autohedge.news.feeds import ANNOUNCEMENTS, NewsItem
 from autohedge.news.store import NewsStore
 from autohedge.providers import SwarmsProvider
 
@@ -58,6 +59,10 @@ BACKGROUND_HOURS = 6
 BACKGROUND_ITEMS = 5
 TREND_DAYS = (20, 50, 100, 200)
 LEADERS = ("BTCUSDT", "ETHUSDT")
+# Announcements often concern small coins. Below this 24-hour volume in USDT
+# the assumed slippage would be too optimistic.
+MIN_ANNOUNCED_VOLUME = 250_000
+MAX_ANNOUNCED = 10
 
 
 @dataclass(frozen=True)
@@ -112,11 +117,22 @@ def clock_ms() -> int:
 
 
 def scan(
-    market: BinanceCandles, settings: Settings, now_ms: int
+    market: BinanceCandles,
+    settings: Settings,
+    now_ms: int,
+    fresh: Sequence[NewsItem] = (),
 ) -> tuple[list[Features], list[str]]:
-    """Measure the most traded pairs. Skipped pairs are reported by name."""
+    """Measure the most traded pairs and those just named by an exchange.
+
+    Skipped pairs are reported by name.
+    """
     symbols = market.symbols(settings.symbols)
     symbols += [s for s in LEADERS if s not in symbols]
+    if any(item.feed in ANNOUNCEMENTS for item in fresh):
+        liquid = market.symbols(None, MIN_ANNOUNCED_VOLUME)
+        symbols += [
+            s for s in announced(liquid, fresh) if s not in symbols
+        ][:MAX_ANNOUNCED]
     measured, skipped = [], []
     for symbol in symbols:
         try:
@@ -233,9 +249,9 @@ def run_cycle(
     """Run once. A failed step never turns into a trade."""
     now_ms = clock()
     settled = journal.settle(market.price_at, now_ms)
-    measured, skipped = scan(market, settings, now_ms)
-    update_benchmark(journal, market, measured, now_ms)
     fresh, background = recent_news(news, now_ms)
+    measured, skipped = scan(market, settings, now_ms, fresh)
+    update_benchmark(journal, market, measured, now_ms)
     candidates = select(measured, fresh, busy=journal.busy())
     chosen = candidates[:MAX_CANDIDATES]
     detail = {
@@ -385,13 +401,17 @@ def _stopped(reason: str) -> int:
     return 1
 
 
-def _poll_news(store: NewsStore, client: httpx.Client):
-    """Refresh the default feeds. Failures reduce coverage, never stop a cycle."""
+def _poll_news(
+    store: NewsStore, client: httpx.Client, exchanges: bool = False
+):
+    """Refresh the selected feeds. Failures reduce coverage, never stop a cycle."""
     from autohedge.news.collector import DEFAULT_FEEDS, poll
 
     feeds = list(DEFAULT_FEEDS)
     if "@" in os.getenv("AUTOHEDGE_SEC_USER_AGENT", ""):
         feeds.append("sec")
+    if exchanges:
+        feeds += ANNOUNCEMENTS
     for item in poll(feeds, store, client):
         if item["status"] == "error":
             print(
@@ -436,6 +456,11 @@ def _parser() -> argparse.ArgumentParser:
         "--no-news",
         action="store_true",
         help="Use market events only.",
+    )
+    parser.add_argument(
+        "--exchange-news",
+        action="store_true",
+        help="Also read official OKX listing and delisting announcements. For personal use under the OKX API Agreement.",
     )
     parser.add_argument(
         "--research",
@@ -487,6 +512,8 @@ def main(args: list[str]) -> int:
         parser.error("--format text requires --report")
     if options.research and (options.report or options.scan_only):
         parser.error("--research requires a forecast run")
+    if options.exchange_news and (options.report or options.no_news):
+        parser.error("--exchange-news requires a run with news")
     path = options.db.expanduser()
     if options.report:
         try:
@@ -546,11 +573,13 @@ def main(args: list[str]) -> int:
         with httpx.Client(timeout=15) as client:
             market = BinanceCandles(client)
             if news is not None:
-                _poll_news(news, client)
+                _poll_news(news, client, options.exchange_news)
             if options.scan_only:
                 now_ms = clock_ms()
-                measured, skipped = scan(market, settings, now_ms)
                 fresh, _ = recent_news(news, now_ms)
+                measured, skipped = scan(
+                    market, settings, now_ms, fresh
+                )
                 for c in select(measured, fresh):
                     print(
                         json.dumps(
@@ -610,7 +639,7 @@ def main(args: list[str]) -> int:
                 # Shortly after the next quarter hour, when its bar is closed.
                 time.sleep(900 - time.time() % 900 + 5)
                 if news is not None:
-                    _poll_news(news, client)
+                    _poll_news(news, client, options.exchange_news)
     except KeyboardInterrupt:
         return 130
     except (MarketError, OSError, sqlite3.Error) as exc:

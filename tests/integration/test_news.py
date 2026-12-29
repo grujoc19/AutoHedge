@@ -59,6 +59,56 @@ class ParserTests(unittest.TestCase):
             datetime(2025, 1, 1, 10, tzinfo=timezone.utc),
         )
 
+    def test_okx_announcements(self):
+        def snapshot(*details, code="0"):
+            data = [{"details": list(details), "totalPage": "1"}]
+            return json.dumps({"code": code, "data": data}).encode()
+
+        # Shape taken from a live response.
+        entry = {
+            "annType": "announcements-delistings",
+            "title": "OKX to delist ACE spot trading pairs ",
+            "url": "https://www.okx.com/en-us/help/okx-to-delist-ace",
+            "pTime": "1735732800000",
+            "businessPTime": "1735818400000",
+        }
+        feed = "okx-delistings"
+        future = entry | {"pTime": "1935732800000"}
+        foreign = entry | {"url": "https://example.org/x"}
+        broken = [
+            entry | {"pTime": "x"},
+            entry | {"title": None},
+            entry | {"url": 5},
+            {},
+            "text",
+        ]
+        items, skipped = parse_feed(
+            feed, snapshot(entry, foreign, future, *broken), NOW
+        )
+        self.assertEqual((len(items), skipped), (2, 6))
+        self.assertEqual(
+            items[0].title, "OKX to delist ACE spot trading pairs"
+        )
+        self.assertEqual(items[0].link, entry["url"])
+        self.assertIsNone(items[1].link)
+        self.assertEqual(
+            items[0].published_at,
+            datetime(2025, 1, 1, 12, tzinfo=timezone.utc),
+        )
+        self.assertIn("delistings", items[0].summary)
+        for body in (
+            snapshot(entry, code="50011"),
+            b"<html>",
+            b"[]",
+            b'{"code":"0","data":[{}]}',
+            b"[" * 100_000,
+        ):
+            with (
+                self.subTest(body=body[:40]),
+                self.assertRaises(ValueError),
+            ):
+                parse_feed(feed, body, NOW)
+
     def test_unsafe_or_malformed_xml_rejected(self):
         for xml in (
             b'<!DOCTYPE rss [<!ENTITY x "x">]><rss><channel>&x;</channel></rss>',
@@ -207,6 +257,25 @@ class CollectorTests(unittest.TestCase):
             poll(["sec", "fed"], self.store, client)
         self.assertEqual(seen[FEEDS["sec"]], contact)
         self.assertNotIn("contact@", seen[FEEDS["fed"]])
+
+    def test_okx_is_asked_for_english_titles(self):
+        seen = {}
+
+        def respond(request):
+            seen[request.url.host] = request.headers.get(
+                "accept-language"
+            )
+            return httpx.Response(200, content=RSS)
+
+        with httpx.Client(
+            transport=httpx.MockTransport(respond)
+        ) as client:
+            result = poll(["okx-listings", "fed"], self.store, client)
+        self.assertEqual(
+            [r["status"] for r in result], ["error", "ok"]
+        )
+        self.assertEqual(seen["www.okx.com"], "en-US")
+        self.assertIsNone(seen["www.federalreserve.gov"])
 
     def test_default_feeds_and_blockbeats_opt_in(self):
         for args, feeds in (
