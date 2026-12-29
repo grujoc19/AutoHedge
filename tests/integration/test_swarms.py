@@ -429,6 +429,34 @@ class SwarmsIntegrationTests(unittest.TestCase):
             ["Quant-Analyst"],
         )
 
+    def test_news_classifier_respects_zero_cloud_budget(self):
+        from autohedge.news import NewsItem
+        from autohedge.news.classification import classify_matches
+
+        now = datetime.now(timezone.utc)
+        article = NewsItem(
+            "news:1", "fed", None, None, "Update", "", now, now
+        )
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "AUTOHEDGE_DAILY_USD": "0",
+                    "AUTOHEDGE_MODEL_SENTIMENT": "gpt-4o-mini",
+                },
+            ),
+            patch("autohedge.news.classification.load_env"),
+            patch.object(self.litellm, "completion") as complete,
+        ):
+            result = classify_matches(
+                {"status": "alert", "symbol": "BTCUSDT"},
+                [article],
+                now,
+            )
+        self.assertEqual(result["status"], "budget_blocked")
+        complete.assert_not_called()
+        self.assertEqual(Ledger().summary(), [])
+
     def test_ollama_http_contract(self):
         import httpx
 

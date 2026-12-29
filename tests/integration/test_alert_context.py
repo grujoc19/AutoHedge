@@ -155,6 +155,94 @@ class AlertContextTests(unittest.TestCase):
         )
         self.assertFalse(self.news.exists())
 
+    def test_dex_classification_keeps_evidence_and_routes_only_on_alert(
+        self,
+    ):
+        self.news_items()
+        args = [
+            *self.dex,
+            "--news-db",
+            str(self.news),
+            "--classify-news",
+        ]
+        label = {
+            "sentiment": "neutral",
+            "relevance": "unknown",
+            "assets": ["BTC"],
+            "uncertainty": 1.0,
+            "potential_impact": "Unknown",
+        }
+        with (
+            patch.dict(
+                os.environ,
+                {"AUTOHEDGE_MODEL_SENTIMENT": "ollama_chat/llama3.1"},
+            ),
+            patch("autohedge.news.classification.load_env"),
+            patch(
+                "autohedge.providers.SwarmsProvider.analyze",
+                return_value=json.dumps(
+                    {
+                        "items": [
+                            label | {"index": 2},
+                            label | {"index": 1},
+                        ]
+                    }
+                ),
+            ) as analyze,
+        ):
+            result = self.invoke(dex.main, args)
+            self.invoke(dex.main, [*args, "--drop-pct", "26"])
+            self.invoke(dex.main, [*args, "--news-term", "ETH"])
+            analyze.assert_called_once()
+            self.assertEqual(
+                analyze.call_args.kwargs, {"role": "sentiment"}
+            )
+            self.assertIn(PAIR, analyze.call_args.args[0])
+        context = result["news_context"]
+        self.assertEqual(result["status"], "alert")
+        self.assertEqual(context["classification"]["status"], "ok")
+        self.assertEqual(
+            [
+                x["source_id"]
+                for x in context["classification"]["items"]
+            ],
+            ["0", "-1"],
+        )
+
+    def test_model_failure_preserves_alert_and_single_json_output(
+        self,
+    ):
+        self.news_items()
+
+        def fail(*args, **kwargs):
+            print("SDK diagnostic")
+            raise TimeoutError("sensitive provider message")
+
+        with (
+            patch.dict(
+                os.environ,
+                {"AUTOHEDGE_MODEL_SENTIMENT": "ollama_chat/llama3.1"},
+            ),
+            patch("autohedge.news.classification.load_env"),
+            patch(
+                "autohedge.providers.SwarmsProvider.analyze",
+                side_effect=fail,
+            ) as analyze,
+        ):
+            args = [*self.flow, "--news-db", str(self.news)]
+            original = self.invoke(
+                market.main, [*args, "--with-news"]
+            )
+            analyze.assert_not_called()
+            result = self.invoke(
+                market.main, [*args, "--classify-news"], 1
+            )
+            analyze.assert_called_once()
+        classification = result["news_context"].pop("classification")
+        self.assertEqual(classification["status"], "provider_error")
+        self.assertNotIn("sensitive", json.dumps(classification))
+        self.assertEqual(original, result)
+
     def test_invalid_cli_combinations_do_not_start_collectors(self):
         with (
             patch("autohedge.market.connect") as socket,
@@ -163,6 +251,7 @@ class AlertContextTests(unittest.TestCase):
         ):
             for main, args in (
                 (market.main, ["--with-news"]),
+                (market.main, ["--classify-news"]),
                 (
                     dex.main,
                     [
