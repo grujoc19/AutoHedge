@@ -1,5 +1,6 @@
-"""Parse RSS 2.0 and Atom snapshots without following links or loading entities."""
+"""Parse RSS 2.0, Atom and OKX snapshots without following links or loading entities."""
 
+import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -25,6 +26,13 @@ FEEDS = {
     "fed": "https://www.federalreserve.gov/feeds/press_all.xml",
     "ethereum": "https://blog.ethereum.org/en/feed.xml",
     "sec": "https://www.sec.gov/newsroom/press-releases.rss",
+    "okx-listings": "https://www.okx.com/api/v5/support/announcements?annType=announcements-new-listings",
+    "okx-delistings": "https://www.okx.com/api/v5/support/announcements?annType=announcements-delistings",
+}
+# Official exchange announcements. Their titles name assets by ticker.
+ANNOUNCEMENTS = {
+    "okx-listings": "Official OKX announcement, category new listings.",
+    "okx-delistings": "Official OKX announcement, category delistings.",
 }
 
 
@@ -122,6 +130,81 @@ def _link(entry: Element, base: str) -> str | None:
     return None
 
 
+def _source_id(
+    feed: str,
+    link: str | None,
+    guid: str | None,
+    title: str,
+    published: datetime,
+) -> str:
+    # The same canonical URL can appear in more than one feed.
+    fallback = guid or f"{published.isoformat()}:{title}"
+    identity = link or f"{feed}:{fallback}"
+    return "news:" + sha256(identity.encode()).hexdigest()
+
+
+def _parse_okx(
+    feed: str, data: bytes, received_at: datetime
+) -> tuple[list[NewsItem], int]:
+    try:
+        body = json.loads(data)
+        if body["code"] != "0":
+            raise ValueError("Unsuccessful response")
+        entries = [
+            x for page in body["data"] for x in page["details"]
+        ]
+    except (
+        ValueError,
+        KeyError,
+        TypeError,
+        RecursionError,
+    ) as exc:
+        raise ValueError("Invalid announcements") from exc
+    items = []
+    skipped = 0
+    for entry in entries:
+        try:
+            title = _plain(entry["title"])
+            # The actual first publication, not the displayed time.
+            published = datetime.fromtimestamp(
+                int(entry["pTime"]) / 1000, timezone.utc
+            )
+            if not title or published > received_at:
+                raise ValueError(
+                    "Missing title or future publication"
+                )
+            url = urlsplit(entry["url"])
+            link = (
+                f"https://www.okx.com{url.path}"
+                if url.scheme == "https"
+                and url.netloc == "www.okx.com"
+                else None
+            )
+        except (
+            ValueError,
+            KeyError,
+            TypeError,
+            AttributeError,
+            OverflowError,
+            OSError,
+        ):
+            skipped += 1
+            continue
+        items.append(
+            NewsItem(
+                _source_id(feed, link, None, title, published),
+                feed,
+                None,
+                link,
+                title,
+                ANNOUNCEMENTS[feed],
+                published,
+                received_at,
+            )
+        )
+    return items, skipped
+
+
 def parse_feed(
     feed: str, data: bytes, received_at: datetime
 ) -> tuple[list[NewsItem], int]:
@@ -129,6 +212,8 @@ def parse_feed(
     if received_at.tzinfo is None:
         raise ValueError("Missing receipt timezone")
     received_at = received_at.astimezone(timezone.utc)
+    if feed in ANNOUNCEMENTS:
+        return _parse_okx(feed, data, received_at)
     try:
         root = ElementTree.fromstring(data, forbid_dtd=True)
     except (DefusedXmlException, ParseError, LookupError) as exc:
@@ -167,13 +252,9 @@ def parse_feed(
         except (ValueError, OverflowError, AssertionError):
             skipped += 1
             continue
-        # The same canonical URL can appear in more than one feed.
-        fallback = guid or f"{published.isoformat()}:{title}"
-        identity = link or f"{feed}:{fallback}"
-        source_id = "news:" + sha256(identity.encode()).hexdigest()
         items.append(
             NewsItem(
-                source_id,
+                _source_id(feed, link, guid, title, published),
                 feed,
                 guid,
                 link,

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from statistics import fmean, median
 
 from autohedge.forecast.market import BAR_MS, Candle
-from autohedge.news.feeds import NewsItem
+from autohedge.news.feeds import ANNOUNCEMENTS, NewsItem
 
 MIN_BARS = 500
 BASELINE_BARS = 96
@@ -55,6 +55,8 @@ AMBIGUOUS = frozenset(
     "IN IO IT ME MOVE NEAR NEW NFT NOT OM ONE OP OPEN PEOPLE PUMP RED SEC "
     "SIGN SUN THE TRUMP UK US USD WIN".split()
 )
+# Tickers that announcements also use as ordinary abbreviations.
+ABBREVIATIONS = frozenset("AI API EU NFT US USD VIP".split())
 # Project names that are ordinary words when written in lower case.
 COMMON_WORDS = frozenset(
     {
@@ -181,6 +183,12 @@ def mentions(symbol: str, item: NewsItem) -> bool:
     base = symbol.removesuffix("USDT")
     text = f"{item.title}\n{item.summary}"
     ticker = re.escape(base)
+    if item.feed in ANNOUNCEMENTS:
+        # Project names would confuse RLUSD (Ripple USD) with XRP.
+        after = r"(?=[/)])" if base in ABBREVIATIONS else r"(?!\w)"
+        return bool(
+            re.search(rf"(?<![\w$/]){ticker}{after}", item.title)
+        )
     if re.search(rf"\${ticker}(?!\w)", text):
         return True
     if (
@@ -201,6 +209,16 @@ def mentions(symbol: str, item: NewsItem) -> bool:
         pattern += r"|\bether\b(?!\.fi)"
     flags = 0 if name in COMMON_WORDS else re.IGNORECASE
     return bool(re.search(pattern, text, flags))
+
+
+def announced(
+    symbols: Sequence[str], news: Sequence[NewsItem]
+) -> list[str]:
+    """Pairs named in official exchange announcements."""
+    official = [i for i in news if i.feed in ANNOUNCEMENTS]
+    return [
+        s for s in symbols if any(mentions(s, i) for i in official)
+    ]
 
 
 def select(

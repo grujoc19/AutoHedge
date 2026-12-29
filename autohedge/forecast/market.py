@@ -99,7 +99,9 @@ class BinanceCandles:
         except (ValueError, RecursionError) as exc:
             raise MarketError("invalid_json") from exc
 
-    def symbols(self, limit: int) -> list[str]:
+    def symbols(
+        self, limit: int | None, min_volume: float = 0
+    ) -> list[str]:
         """The most traded USDT pairs of the past 24 hours."""
         rows = self._get("ticker/24hr", type="MINI")
         ranked = []
@@ -116,7 +118,11 @@ class BinanceCandles:
         except (TypeError, ValueError, KeyError) as exc:
             raise MarketError("invalid_ticker") from exc
         ranked.sort(reverse=True)
-        return [symbol for _, symbol in ranked[:limit]]
+        return [
+            symbol
+            for volume, symbol in ranked[:limit]
+            if volume >= min_volume
+        ]
 
     def bars(
         self, symbol: str, interval: str, limit: int, now_ms: int
