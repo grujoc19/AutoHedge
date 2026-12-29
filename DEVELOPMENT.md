@@ -630,6 +630,27 @@ the intervals are optimistic even then.
 Do not backtest a language model on past events. It may remember them from
 training. Only forecasts recorded before the outcome count.
 
+### Web interface
+
+`autohedge web` serves one page from Python's standard library. The browser
+code has no dependencies or external requests.
+
+- **Read-only:** it opens the forecast and news databases read-only and
+  sums up the usage ledger. No route writes, starts a model, trades or
+  returns credentials. The bot runs separately.
+- **Local only:** the server always listens on `127.0.0.1` and rejects
+  other host names, so websites cannot read it through DNS rebinding. There
+  is no login. Do not forward the port to a network.
+- **Untrusted text:** headlines, model answers and research appear as plain
+  text. Only `http` and `https` addresses become links. A content security
+  policy blocks foreign and inline scripts.
+- **Same numbers:** the account and verdicts come from the function behind
+  `--report`. The page lists the latest 200 forecasts and names the total.
+- **Status:** the bot counts as active for 25 minutes after its last
+  recorded cycle.
+
+Use `--port`, `--db` and `--news-db` to change the defaults.
+
 ### Checks on real market data
 
 September to November 2026, 60 pairs, official Binance archives. Exit
