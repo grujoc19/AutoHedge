@@ -206,8 +206,14 @@ model keys. Respect each publisher's terms and request limits.
 
 For the SEC provide an identifying `AUTOHEDGE_SEC_USER_AGENT` with a
 contact email in the environment, then use `autohedge news --feed sec`.
-Only the SEC request receives this value. The Block is deferred until feed
-access and reuse terms have been checked. The Ethereum feed uses the English path
+Only the SEC request receives this value. `autohedge forecast` adds the SEC
+feed whenever the contact is set.
+
+The feeds of The Block, Cointelegraph and Decrypt work technically but are
+excluded. Checked on 29 December 2026, the terms of the first two prohibit
+processing their content with AI, and Decrypt allows only noncommercial use
+without automated collection. Check CoinDesk's current terms before any
+commercial use. The Ethereum feed uses the English path
 `/en/feed.xml` directly. CoinDesk, the Fed and Ethereum were verified
 with live data and form the default selection. Use `--feed blockbeats`
 to try the original feed explicitly. The development proxy rejected that host.
@@ -542,6 +548,34 @@ equity of 10,000 USD is fixed in the journal, `.autohedge/forecast.sqlite3`.
 A failed or blocked model call stores its status and no forecast. The next
 cycle continues in `--watch` mode. A rate limit ends the current scan.
 
+### Web research
+
+`--research` adds one request before the forecast. The model searches the
+web for the cause of each event and writes a short brief. The next request
+sees the brief as untrusted data. Neither request can reach orders, wallets
+or risk rules.
+
+- **Models:** Claude, GPT and Gemini through the provider's own search. The
+  forecast model is used unless `AUTOHEDGE_MODEL_RESEARCH` names another,
+  so a local forecast model can use hosted research.
+- **Evidence:** links and search counts come from the provider's metadata.
+  A brief written without any search is discarded. Briefs and links are
+  stored with each forecast.
+- **Control:** the model also answers the same events without the brief.
+  This answer is scored but never traded. The report compares both on
+  identical events and withholds a verdict below 200 pairs. Researched
+  forecasts have their own track record and trust (`MODEL+web`).
+- **Limits:** at most one search more than there are events, five per
+  request and `--max-searches` per UTC day (default 25). Gemini offers no
+  limit per request, so one request can exceed the daily limit.
+- **Costs:** the ledger lists the agent `Researcher` with tokens and search
+  fees. A failed request keeps its full reservation and counts its full
+  search allowance.
+- **Failure:** without usable research the cycle makes a normal forecast.
+
+Manipulated pages can still mislead the model. The fixed paper rules bound
+the damage and the control reveals whether research helps.
+
 ### Reading the report
 
 `--report` works offline. The Brier score measures squared forecast error,
@@ -722,7 +756,7 @@ See [MODELLVERGLEICH.md](MODELLVERGLEICH.md) for examples in German.
    scores for escalation.
    **Phase 4** — keep transfers, swaps and pool liquidity events distinct.
 4. **Phase 5** — run the [forecast core](#phase-5-forecast-core) with a real
-   model until at least 200 forecasts settle. Then add wallet and pool
+   model and `--research` until at least 200 forecasts settle. Then add wallet and pool
    events as further evidence and check whether each improves the score.
 5. **Phase 6** — extend paper trading with volatility-based sizing,
    liquidity and token safety checks. Add a portfolio backtest for the

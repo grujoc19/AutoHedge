@@ -105,6 +105,16 @@ class Journal:
                     id INTEGER PRIMARY KEY CHECK (id = 1), start_equity REAL NOT NULL
                 );
             """)
+            # Added after the first release. Older rows keep NULL.
+            present = {
+                row["name"]
+                for row in db.execute("PRAGMA table_info(forecasts)")
+            }
+            for column in ("control", "research"):
+                if column not in present:
+                    db.execute(
+                        f"ALTER TABLE forecasts ADD COLUMN {column} TEXT"
+                    )
 
     @contextmanager
     def _connect(self):
@@ -179,9 +189,13 @@ class Journal:
         trust: float,
         limits: RiskLimits,
         halted: bool,
+        control: Answer | None = None,
+        research: dict | None = None,
     ) -> dict | None:
         """Store one forecast and its paper decision in a single transaction.
 
+        `control` is the same model's answer without web research. It is only
+        scored and never influences the decision.
         Return None if the pair already has an unsettled forecast.
         """
         # The first full minute after the answer. Earlier prices are unusable.
@@ -232,6 +246,12 @@ class Journal:
                 "decision": decision,
                 "features": json.dumps(asdict(candidate.features)),
                 "answer": answer.model_dump_json(),
+                "control": control.model_dump_json()
+                if control
+                else None,
+                "research": json.dumps(research)
+                if research
+                else None,
                 "news": json.dumps(
                     [
                         {
@@ -308,6 +328,20 @@ class Journal:
                 "INSERT INTO cycles(as_of_ms,status,detail) VALUES(?,?,?)",
                 (as_of_ms, status, json.dumps(detail)),
             )
+
+    def searches_today(self, now_ms: int) -> int:
+        """Web searches logged since midnight UTC."""
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT detail FROM cycles WHERE as_of_ms>=?",
+                (now_ms // DAY_MS * DAY_MS,),
+            ).fetchall()
+        return sum(
+            (json.loads(row[0]).get("research") or {}).get(
+                "searches", 0
+            )
+            for row in rows
+        )
 
     def has_benchmark(self, now_ms: int) -> bool:
         with self._connect() as db:

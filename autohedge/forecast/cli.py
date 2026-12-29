@@ -7,9 +7,10 @@ import os
 import sqlite3
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
+from itertools import zip_longest
 from pathlib import Path
 
 import httpx
@@ -29,12 +30,23 @@ from autohedge.forecast.market import (
 )
 from autohedge.forecast.model import (
     MAX_CANDIDATES,
+    Answer,
     build_prompt,
     estimate,
     request,
     trust,
 )
-from autohedge.forecast.report import outcome, render, summarize
+from autohedge.forecast.report import (
+    control_view,
+    outcome,
+    render,
+    summarize,
+)
+from autohedge.forecast.research import (
+    Brief,
+    investigate,
+    supported,
+)
 from autohedge.news.feeds import NewsItem
 from autohedge.news.store import NewsStore
 from autohedge.providers import SwarmsProvider
@@ -54,6 +66,8 @@ class Settings:
     horizon_hours: int = 4
     fee_bps: float = 40
     slippage_bps: float = 5
+    research_model: str | None = None
+    max_searches: int = 25
     limits: RiskLimits = field(default_factory=RiskLimits)
 
     def __post_init__(self):
@@ -77,6 +91,12 @@ class Settings:
             raise ValueError(
                 "Expected positive costs up to 1000 bps per side"
             )
+
+        if (
+            type(self.max_searches) is not int
+            or not 1 <= self.max_searches <= 500
+        ):
+            raise ValueError("Expected 1 to 500 searches per day")
 
     @property
     def cost_bps(self) -> float:
@@ -169,7 +189,7 @@ def update_benchmark(
         )
 
 
-def track_record(history: Sequence[sqlite3.Row]) -> dict:
+def track_record(history: Sequence[Mapping]) -> dict:
     """Condensed results the model may learn from. All of them are settled."""
     if not history:
         return {}
@@ -229,8 +249,28 @@ def run_cycle(
         "forecasts": [],
     }
     status = "no_event"
+    brief: Brief | None = None
+    if chosen and settings.research_model:
+        found, brief, searches = investigate(
+            chosen,
+            model=settings.research_model,
+            as_of_ms=now_ms,
+            limit=settings.max_searches
+            - journal.searches_today(now_ms),
+        )
+        detail["research"] = {
+            "status": found,
+            "searches": searches,
+            "brief": brief.text if brief else None,
+            "sources": list(brief.sources) if brief else [],
+        }
     if chosen:
         model = provider.config.forecast
+        if brief:
+            # A separate record. Trust earned without research does not carry over.
+            model += "+web"
+            if brief.model != provider.config.forecast:
+                model += f":{brief.model}"
         history = journal.history(
             model, settings.horizon_ms, settings.cost_bps
         )
@@ -247,22 +287,37 @@ def run_cycle(
             ]
         )
         attached = {item.source_id for c in chosen for item in c.news}
-        prompt = build_prompt(
-            chosen,
-            as_of_ms=now_ms,
-            horizon_ms=settings.horizon_ms,
-            threshold_bps=settings.cost_bps,
-            market=[f for f in measured if f.symbol in LEADERS],
-            background=[
-                item
-                for item in background
-                if item.source_id not in attached
-            ][:BACKGROUND_ITEMS],
-            track_record=track_record(history),
-        )
-        status, answers = request(prompt, len(chosen), provider)
+
+        def ask(
+            record: Sequence[Mapping], research: str | None
+        ) -> tuple[str, list[Answer]]:
+            prompt = build_prompt(
+                chosen,
+                as_of_ms=now_ms,
+                horizon_ms=settings.horizon_ms,
+                threshold_bps=settings.cost_bps,
+                market=[f for f in measured if f.symbol in LEADERS],
+                background=[
+                    item
+                    for item in background
+                    if item.source_id not in attached
+                ][:BACKGROUND_ITEMS],
+                track_record=track_record(record),
+                research=research,
+            )
+            return request(prompt, len(chosen), provider)
+
+        status, answers = ask(history, brief.text if brief else None)
+        controls = []
+        if brief and answers:
+            # Same events and time, own results, no web research.
+            detail["research"]["control"], controls = ask(
+                control_view(history), None
+            )
         created_ms = clock()
-        for candidate, answer in zip(chosen, answers, strict=False):
+        for candidate, answer, control in zip_longest(
+            chosen[: len(answers)], answers, controls
+        ):
             expected = estimate(
                 answer,
                 candidate.features.outlook,
@@ -281,6 +336,8 @@ def run_cycle(
                 trust=weight,
                 limits=settings.limits,
                 halted=halted(),
+                control=control,
+                research=brief.as_dict() if brief else None,
             )
             if row is None:
                 continue
@@ -297,6 +354,16 @@ def run_cycle(
                     "paper_usd": round(row["notional"], 2),
                     "thesis": answer.thesis,
                     "invalidation": answer.invalidation,
+                    **(
+                        {
+                            "without_research": {
+                                "p_up": control.p_up,
+                                "p_down": control.p_down,
+                            }
+                        }
+                        if control
+                        else {}
+                    ),
                 }
             )
     journal.log_cycle(now_ms, status, detail)
@@ -322,7 +389,10 @@ def _poll_news(store: NewsStore, client: httpx.Client):
     """Refresh the default feeds. Failures reduce coverage, never stop a cycle."""
     from autohedge.news.collector import DEFAULT_FEEDS, poll
 
-    for item in poll(list(DEFAULT_FEEDS), store, client):
+    feeds = list(DEFAULT_FEEDS)
+    if "@" in os.getenv("AUTOHEDGE_SEC_USER_AGENT", ""):
+        feeds.append("sec")
+    for item in poll(feeds, store, client):
         if item["status"] == "error":
             print(
                 json.dumps(
@@ -368,6 +438,17 @@ def _parser() -> argparse.ArgumentParser:
         help="Use market events only.",
     )
     parser.add_argument(
+        "--research",
+        action="store_true",
+        help="Let a Claude, GPT or Gemini model search the web for the cause of each event. Searches cost extra.",
+    )
+    parser.add_argument(
+        "--max-searches",
+        type=int,
+        default=25,
+        help="Web searches per UTC day (1-500, default 25). Forecasts continue without research afterwards.",
+    )
+    parser.add_argument(
         "--symbols",
         type=int,
         default=60,
@@ -404,6 +485,8 @@ def main(args: list[str]) -> int:
     options = parser.parse_args(args)
     if options.format == "text" and not options.report:
         parser.error("--format text requires --report")
+    if options.research and (options.report or options.scan_only):
+        parser.error("--research requires a forecast run")
     path = options.db.expanduser()
     if options.report:
         try:
@@ -421,13 +504,19 @@ def main(args: list[str]) -> int:
 
     load_env()
     try:
+        config = ResearchConfig.from_env()
         settings = Settings(
             symbols=options.symbols,
             horizon_hours=options.horizon_hours,
             fee_bps=options.fee_bps,
             slippage_bps=options.slippage_bps,
+            research_model=os.getenv(
+                "AUTOHEDGE_MODEL_RESEARCH", config.forecast
+            ).strip()
+            if options.research
+            else None,
+            max_searches=options.max_searches,
         )
-        config = ResearchConfig.from_env()
     except ValueError as exc:
         parser.error(str(exc))
     if (
@@ -437,6 +526,12 @@ def main(args: list[str]) -> int:
     ):
         parser.error(
             "Set AUTOHEDGE_MODEL_FORECAST to an explicit model, or use --scan-only"
+        )
+    if settings.research_model and not supported(
+        settings.research_model
+    ):
+        parser.error(
+            "--research needs a Claude, GPT or Gemini model. Set AUTOHEDGE_MODEL_RESEARCH"
         )
     stop_file = path.with_name("STOP")
     news_path = options.news_db or Path(

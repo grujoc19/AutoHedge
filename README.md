@@ -113,6 +113,11 @@ autohedge forecast --watch
 autohedge forecast --report --format text
 ```
 
+Add `--research` to `--watch` to let a Claude, GPT or Gemini model search
+the web for the cause of each event. The report then shows whether the
+research improved the forecasts. Searches cost about one US cent each and
+stop at 25 per day by default.
+
 The first command shows current events without a model. `--watch` runs every
 quarter hour until you press Ctrl+C. Hosted models can incur charges, so set
 [model budgets](DEVELOPMENT.md#model-usage-and-budgets) first. Create the
