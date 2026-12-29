@@ -182,12 +182,18 @@ class Ledger:
         inputs: int,
         outputs: int,
         rates: Pricing | None,
+        *,
+        extra: int = 0,
     ):
+        """Settle one hold. `extra` adds known fees such as web searches."""
         # A timeout, crash or incomplete usage report must not release funds.
         if rates is None:
             state, cost = "unpriced", None
         elif inputs > 0 and outputs > 0:
-            state, cost = "estimated", rates.cost(inputs, outputs)
+            state, cost = (
+                "estimated",
+                rates.cost(inputs, outputs) + extra,
+            )
         else:
             state, cost = "unconfirmed", None
         with self._transaction() as db:

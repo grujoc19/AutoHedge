@@ -43,6 +43,7 @@ from autohedge.forecast.market import (
 )
 from autohedge.forecast.model import Answer, Estimate, estimate, trust
 from autohedge.forecast.report import brier, render, summarize
+from autohedge.forecast.research import Brief
 from autohedge.news import NewsItem, NewsStore
 from autohedge.providers import BudgetError, ResearchError
 
@@ -146,6 +147,8 @@ class FakeProvider:
     def analyze(self, prompt, *, role):
         assert role == "forecast"
         self.prompts.append(prompt)
+        if isinstance(self.reply, list):
+            return self.reply.pop(0)
         if isinstance(self.reply, Exception):
             raise self.reply
         return self.reply
@@ -287,6 +290,12 @@ class EventTests(unittest.TestCase):
             ("NEARUSDT", "Bitcoin NEAR record", False),
             ("NEARUSDT", "NEAR Protocol upgrade", True),
             ("OPUSDT", "OP-ED: markets", False),
+            ("BTCUSDT", "Mt. Gox moves $1.6B in bitcoin", True),
+            ("BTCUSDT", "bitcoin cash forks", False),
+            ("ETHUSDT", "Lido moves $400 million in ether", True),
+            ("ETHUSDT", "ether.fi raises fees", False),
+            ("OPUSDT", "Traders show optimism", False),
+            ("XLMUSDT", "A stellar quarter", False),
         ):
             with self.subTest(title=title, symbol=symbol):
                 self.assertEqual(
@@ -429,14 +438,22 @@ class CycleTests(unittest.TestCase):
         self.path = Path(directory.name)
         self.journal = Journal(self.path / "forecast.sqlite3")
 
-    def cycle(self, market, provider, now=NOW, news=None, **options):
+    def cycle(
+        self,
+        market,
+        provider,
+        now=NOW,
+        news=None,
+        settings=Settings(),
+        **options,
+    ):
         times = iter((now, now + 20_000))
         return run_cycle(
             market,
             self.journal,
             news,
             provider,
-            Settings(),
+            settings,
             clock=lambda: next(times),
             **options,
         )
@@ -517,6 +534,109 @@ class CycleTests(unittest.TestCase):
         report = summarize(self.journal.snapshot())
         self.assertEqual(report["models"], [])
         self.assertEqual(report["cycles"], {"invalid_response": 1})
+
+    def test_research_is_compared_with_a_blind_control(self):
+        brief = Brief(
+            "1: Confirmed listing",
+            ({"url": "https://example.org", "title": "x"},),
+            2,
+            "claude-test",
+        )
+        settings = Settings(
+            research_model="claude-test", max_searches=5
+        )
+        provider = FakeProvider(
+            [
+                reply(item(p_up=0.9)),
+                reply(item(p_up=0.4, thesis="blind")),
+            ]
+            * 2
+        )
+        # The price rises, so the researched forecast scores better.
+        market = FakeMarket(
+            price=lambda _, t: 100.0 if t < NOW + 2 * HOUR else 103.0
+        )
+        with patch(
+            "autohedge.forecast.cli.investigate",
+            return_value=("ok", brief, 2),
+        ) as search:
+            first = self.cycle(market, provider, settings=settings)
+            self.cycle(
+                market,
+                provider,
+                now=NOW + 5 * HOUR,
+                settings=settings,
+            )
+        self.assertEqual(
+            [c.kwargs["limit"] for c in search.call_args_list], [5, 3]
+        )
+        self.assertEqual(first["research"]["control"], "ok")
+        self.assertEqual(
+            first["forecasts"][0]["without_research"]["p_up"], 0.4
+        )
+        inputs = [
+            json.loads(p.split("\nInput:\n")[1])
+            for p in provider.prompts
+        ]
+        self.assertEqual(
+            [i.get("web_research") for i in inputs],
+            [brief.text, None] * 2,
+        )
+        # Each side learns from its own forecasts only.
+        self.assertEqual(
+            [
+                i["track_record"]["latest"][0]["thesis"]
+                for i in inputs[2:]
+            ],
+            ["Specific event", "blind"],
+        )
+        report = summarize(self.journal.snapshot())
+        self.assertEqual(
+            report["models"][0]["model"],
+            "ollama_chat/test+web:claude-test",
+        )
+        web = report["models"][0]["web_research"]
+        self.assertEqual(web["pairs"], 1)
+        self.assertLess(web["brier_with"], web["brier_without"])
+        self.assertIn("Internet-Recherche", render(report))
+
+    def test_failed_research_falls_back_to_a_plain_forecast(self):
+        provider = FakeProvider(reply())
+        with patch(
+            "autohedge.forecast.cli.investigate",
+            return_value=("provider_error", None, 2),
+        ):
+            result = self.cycle(
+                FakeMarket(),
+                provider,
+                settings=Settings(research_model="claude-test"),
+            )
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(
+            result["research"]["status"], "provider_error"
+        )
+        self.assertEqual(len(provider.prompts), 1)
+        self.assertEqual(self.journal.searches_today(NOW), 2)
+        self.assertEqual(self.journal.searches_today(NOW + DAY_MS), 0)
+        row = self.journal.snapshot()["forecasts"][0]
+        self.assertEqual(row["model"], "ollama_chat/test")
+        self.assertIsNone(row["control"])
+
+    def test_older_journal_is_extended_and_stays_readable(self):
+        self.cycle(FakeMarket(), FakeProvider(reply()))
+        with self.journal._connect() as db:
+            for column in ("control", "research"):
+                db.execute(
+                    f"ALTER TABLE forecasts DROP COLUMN {column}"
+                )
+        old = Journal(self.journal.path, read_only=True)
+        self.assertEqual(
+            summarize(old.snapshot())["models"][0]["forecasts"], 1
+        )
+        Journal(self.journal.path)
+        self.assertIn(
+            "control", self.journal.snapshot()["forecasts"][0].keys()
+        )
 
     def test_kill_switch_keeps_forecasting_without_positions(self):
         result = self.cycle(
@@ -619,6 +739,22 @@ class ReportTests(unittest.TestCase):
             )
             return report["models"][0]
 
+        paired = [
+            row(n, 0.9, 200.0)
+            | {"id": n, "control": item(p_up=0.4 + n % 2 / 10)}
+            for n in range(200)
+        ]
+        for r in paired:
+            r["control"] = json.dumps(r["control"])
+        web = verdict(paired)["web_research"]
+        self.assertEqual(
+            (web["pairs"], web["verdict"]), (200, "helps")
+        )
+        self.assertEqual(
+            verdict(paired[:199])["web_research"]["verdict"],
+            "insufficient_sample",
+        )
+
         skilled = [
             row(n, 0.9 if n % 3 else 0.1, 200.0 if n % 3 else 0.0)
             for n in range(210)
@@ -669,12 +805,23 @@ class CliTests(unittest.TestCase):
                 ["--symbols", "1"],
                 ["--format", "text"],
                 ["--watch", "--report"],
+                ["--research", "--report"],
+                ["--research", "--max-searches", "0"],
             ):
                 with (
                     self.subTest(extra=extra),
                     self.assertRaises(SystemExit),
                 ):
                     main([*db, *extra])
+            os.environ["AUTOHEDGE_MODEL"] = "ollama_chat/test"
+            with (
+                patch(
+                    "autohedge.forecast.cli.supported",
+                    return_value=False,
+                ),
+                self.assertRaises(SystemExit),
+            ):
+                main([*db, "--research"])
             self.assertEqual(main([*db, "--report"]), 1)
             Journal(Path(directory) / "f.sqlite3")
             out = io.StringIO()

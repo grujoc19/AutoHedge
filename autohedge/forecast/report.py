@@ -1,7 +1,8 @@
 """Score the model against base rates and rules on the same events."""
 
+import json
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from statistics import fmean, stdev
 
 from autohedge.forecast.model import trust
@@ -22,6 +23,63 @@ def brier(p_up: float, p_down: float, result: int) -> float:
         + (p_down - (result == -1)) ** 2
         + (1 - p_up - p_down - (result == 0)) ** 2
     )
+
+
+def control_view(rows: Sequence[Mapping]) -> list[dict]:
+    """The same forecasts as answered without web research."""
+    view = []
+    for r in rows:
+        row = dict(r)
+        if row.get("control"):
+            answer = json.loads(row["control"])
+            view.append(
+                row
+                | {
+                    "p_up": answer["p_up"],
+                    "p_down": answer["p_down"],
+                    "answer": row["control"],
+                }
+            )
+    return view
+
+
+def _research(done: Sequence[Mapping]) -> dict | None:
+    """Paired scores on identical events, with and without web research."""
+    rows = control_view(done)
+    if not rows:
+        return None
+    by_id = {r["id"]: r for r in done}
+    without, gains = [], []
+    for control in rows:
+        r = by_id[control["id"]]
+        result = outcome(r["move_bps"], r["cost_bps"])
+        without.append(
+            brier(control["p_up"], control["p_down"], result)
+        )
+        gains.append(
+            without[-1] - brier(r["p_up"], r["p_down"], result)
+        )
+    interval = (
+        1.96 * stdev(gains) / math.sqrt(len(gains))
+        if len(gains) > 1
+        else math.inf
+    )
+    gain = fmean(gains)
+    verdict = "insufficient_sample"
+    if len(gains) >= MIN_SAMPLE:
+        verdict = (
+            "helps"
+            if gain > interval
+            else "hurts"
+            if gain < -interval
+            else "no_measurable_difference"
+        )
+    return {
+        "pairs": len(gains),
+        "brier_with": _round(fmean(without) - gain),
+        "brier_without": _round(fmean(without)),
+        "verdict": verdict,
+    }
 
 
 def _round(value: float | None, digits: int = 4) -> float | None:
@@ -181,6 +239,7 @@ def summarize(snapshot: dict) -> dict:
                     )
                 ),
                 "calibration_up": calibration,
+                "web_research": _research(done),
                 "same_events": {
                     "model_trades": _strategy(
                         done, lambda r: r["notional"] > 0
@@ -252,6 +311,12 @@ def render(report: dict) -> str:
         "worse_than_base_rate": "schlechter als die historischen Häufigkeiten",
         "no_measurable_difference": "kein messbarer Unterschied zu historischen Häufigkeiten",
     }
+    effects = {
+        "insufficient_sample": "noch keine Aussage möglich",
+        "helps": "verbessert die Prognosen",
+        "hurts": "verschlechtert die Prognosen",
+        "no_measurable_difference": "kein messbarer Unterschied",
+    }
     names = {
         "model_trades": "KI-Trades",
         "momentum_rule": "Regel: Kurs steigt seit 1 h",
@@ -272,6 +337,13 @@ def render(report: dict) -> str:
             f"  Vertrauen in die KI: {show(m['current_trust'])} (0 bis 1)",
             f"  {'Dieselben Ereignisse':<30}{'Trades':>7}{'Netto bp':>10}{'Gewinner':>10}",
         ]
+        if web := m["web_research"]:
+            lines.insert(
+                -1,
+                f"  Internet-Recherche: Fehler mit {show(web['brier_with'])}, "
+                f"ohne {show(web['brier_without'])} "
+                f"({web['pairs']} Ereignisse), {effects[web['verdict']]}",
+            )
         for key, row in m["same_events"].items():
             rate = row["win_rate"]
             lines.append(

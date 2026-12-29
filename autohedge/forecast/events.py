@@ -55,6 +55,20 @@ AMBIGUOUS = frozenset(
     "IN IO IT ME MOVE NEAR NEW NFT NOT OM ONE OP OPEN PEOPLE PUMP RED SEC "
     "SIGN SUN THE TRUMP UK US USD WIN".split()
 )
+# Project names that are ordinary words when written in lower case.
+COMMON_WORDS = frozenset(
+    {
+        "Avalanche",
+        "Cosmos",
+        "NEAR Protocol",
+        "Optimism",
+        "Pepe",
+        "Polygon",
+        "Ripple",
+        "Stellar",
+        "Sui",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -178,10 +192,15 @@ def mentions(symbol: str, item: NewsItem) -> bool:
     name = NAMES.get(base)
     if name is None:
         return False
+    pattern = rf"\b{re.escape(name)}\b"
     if base == "BTC":
         # Bitcoin Cash is a different asset.
-        return bool(re.search(r"\bBitcoin\b(?! Cash)", text))
-    return bool(re.search(rf"\b{re.escape(name)}\b", text))
+        pattern += "(?! Cash)"
+    elif base == "ETH":
+        # The coin, but not the project ether.fi.
+        pattern += r"|\bether\b(?!\.fi)"
+    flags = 0 if name in COMMON_WORDS else re.IGNORECASE
+    return bool(re.search(pattern, text, flags))
 
 
 def select(
