@@ -314,7 +314,6 @@ def main(args: list[str]) -> int:
     mode.add_argument(
         "--limit",
         type=int,
-        default=1,
         help="Stop after N new records (default 1).",
     )
     mode.add_argument(
@@ -364,8 +363,9 @@ def main(args: list[str]) -> int:
         )
     ):
         parser.error("Flow options require --check-flow")
-    if options.limit < 1 or (
-        options.latest is not None and options.latest < 1
+    if any(
+        count is not None and count < 1
+        for count in (options.limit, options.latest)
     ):
         parser.error("Counts must be positive")
     try:
@@ -393,7 +393,7 @@ def main(args: list[str]) -> int:
                 trades = collect(
                     options.symbol,
                     store,
-                    None if options.watch else options.limit,
+                    None if options.watch else options.limit or 1,
                 )
             for trade in trades:
                 print(json.dumps(asdict(trade)), flush=True)
