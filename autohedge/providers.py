@@ -2,9 +2,13 @@
 
 import os
 from dataclasses import dataclass
-from typing import Protocol
+from datetime import datetime
+from typing import TYPE_CHECKING, Protocol
 
 from autohedge.config import ResearchConfig, Role
+
+if TYPE_CHECKING:
+    from autohedge.costs import CycleMeter
 
 
 class ResearchProvider(Protocol):
@@ -26,6 +30,8 @@ class SwarmsProvider:
     """Use Swarms' built-in LiteLLM routing and a fresh team per call."""
 
     config: ResearchConfig
+    meter: "CycleMeter | None" = None
+    now: datetime | None = None
 
     def analyze(self, task: str, *, role: Role | None = None) -> str:
         from autohedge.workers import build_research_agent
@@ -40,9 +46,9 @@ class SwarmsProvider:
             )
         from autohedge.costs import CycleMeter
 
-        meter = CycleMeter()
+        meter = self.meter or CycleMeter()
         agent = build_research_agent(
-            config=self.config, meter=meter, role=role
+            now=self.now, config=self.config, meter=meter, role=role
         )
         result = agent.run(task=task)
         if meter.failure:

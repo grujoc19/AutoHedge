@@ -193,6 +193,7 @@ Examples:
   autohedge help         Show this help
   autohedge --help       Show this help
   autohedge --version    Show version
+  autohedge compare --help  Compare news classifiers on fixed examples
   autohedge news --help  Collect or inspect RSS and Atom news
   autohedge dex --help     Collect or inspect DEX Screener pools
   autohedge market --help  Collect or inspect Binance Spot trades
@@ -216,6 +217,10 @@ Examples:
 
 def main() -> None:
     """Entry point for the AutoHedge CLI."""
+    if sys.argv[1:2] == ["compare"]:
+        from autohedge.news.compare import main as compare_main
+
+        sys.exit(compare_main(sys.argv[2:]))
     if sys.argv[1:2] == ["dex"]:
         from autohedge.dex import main as dex_main
 

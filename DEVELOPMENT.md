@@ -525,6 +525,36 @@ For historical evaluation preserve the original output and respect its
 asset identity, causation or confidence calibration. No classification
 changes the original alert or authorizes an order.
 
+## Model comparison
+
+`autohedge compare` takes one or more explicit `--model` IDs or the
+offline `--demo`. It never changes the configured production model.
+Use `--format text`, `--format json` or `--format html`. Each real run
+invokes the existing classifier with a fixed UTC time, volume spike and
+market symbol. Keep the case order and batch size consistent. The default
+BTCUSDT cases are synthetic examples with illustrative reference labels.
+For another market specify `--symbol` plus `--headline` or `--cases`.
+
+The comparator sends only the article fields to the classifier alongside
+the common market scenario. Reference labels stay with the scorer.
+Each model processes the same ordered batches of up to five articles for
+1–10 trials. The valid count covers all planned items. Each accuracy
+denominator counts all planned labeled items across trials, including
+failed and skipped predictions. Exact matches require equal sentiment,
+relevance and asset sets. Review the impact text and uncertainty manually.
+Use independent human labels before drawing conclusions.
+
+The JSON report retains per-batch timing, usage, validated answers and
+failures. `model_ms` measures time inside the metered agent call, including
+provider latency. `elapsed_ms` includes local orchestration and accounting.
+The median uses successful model requests only. Different batch lengths,
+cold starts and provider caching can affect comparisons. Cost totals use
+only this run's settled estimates. Missing pricing or missing token
+counts leave the estimate unknown. Standard ledger budgets apply.
+A provider or budget failure stops the affected candidate. Partial runs
+exit 1 and retain the other results. Invalid arguments exit 2.
+See [MODELLVERGLEICH.md](MODELLVERGLEICH.md) for examples in German.
+
 ## Prioritized work
 
 1. **Phase 1 verification** — compare estimates with actual provider

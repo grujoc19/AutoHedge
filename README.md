@@ -149,6 +149,23 @@ matched article excerpts and market identifiers and may incur charges.
 Keep `--with-news` alone for offline use. See [classification settings](DEVELOPMENT.md#phase-3-news-classification)
 for model selection, budget checks and error handling.
 
+## Compare news classifiers
+
+[Deutsche Schritt-für-Schritt-Anleitung mit Ollama und Cloud-Modellen](MODELLVERGLEICH.md)
+
+Run the offline demo, then compare installed Ollama models against the
+same five synthetic news examples. Open the saved HTML in a browser.
+
+```bash
+autohedge compare --demo
+autohedge compare -m ollama_chat/qwen2.5:3b -m ollama_chat/llama3.2:3b --repeat 3 --format html > comparison.html
+```
+
+Choose models explicitly. Hosted models receive the excerpts and can
+incur charges. Use `--headline "…"` for one custom headline or `--cases`
+with a file like [examples.json](autohedge/news/examples.json). The
+[comparison protocol](DEVELOPMENT.md#model-comparison) explains scoring.
+
 ## Contributing
 
 Run checks locally before pushing. This fork has no automated GitHub Actions checks.

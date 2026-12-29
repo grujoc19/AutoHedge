@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import ROUND_CEILING, Decimal
 from pathlib import Path
+from time import perf_counter
 from urllib.parse import urlsplit
 
 from autohedge.providers import BudgetError, ResearchError
@@ -194,6 +195,8 @@ class Ledger:
                 "UPDATE calls SET inputs=?,outputs=?,state=?,cost=COALESCE(?,cost) WHERE id=?",
                 (inputs, outputs, state, cost, row),
             )
+        # A retained reservation is not an estimate of actual spend.
+        return cost
 
     def summary(self) -> list[dict]:
         """Daily totals including outstanding holds. Never count unknowns as free."""
@@ -225,6 +228,8 @@ class CycleMeter:
     def __init__(self):
         self.ledger = Ledger()
         self.failure = None
+        self.charges: list[tuple[int, int, int | None]] = []
+        self.model_seconds = 0.0
 
     @contextmanager
     def charge(self, agent):
@@ -241,16 +246,20 @@ class CycleMeter:
             row = self.ledger.reserve(
                 agent.agent_name, agent.model_name, maximum
             )
+            started = perf_counter()
             try:
                 yield
             finally:
+                self.model_seconds += perf_counter() - started
                 after = agent.usage
-                self.ledger.finish(
-                    row,
-                    after["input_tokens"] - before["input_tokens"],
-                    after["output_tokens"] - before["output_tokens"],
-                    rates,
+                inputs = (
+                    after["input_tokens"] - before["input_tokens"]
                 )
+                outputs = (
+                    after["output_tokens"] - before["output_tokens"]
+                )
+                cost = self.ledger.finish(row, inputs, outputs, rates)
+                self.charges.append((inputs, outputs, cost))
         except BudgetError as exc:
             self.failure = exc
             raise

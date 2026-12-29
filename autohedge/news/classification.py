@@ -24,10 +24,11 @@ SUMMARY_LIMIT = 1200
 Ticker = Annotated[str, Field(pattern=r"^[A-Z0-9][A-Z0-9.-]{0,19}$")]
 
 
-class _Label(BaseModel):
+class Reference(BaseModel):
+    """Categorical fields used for exact-match evaluation."""
+
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    index: int = Field(ge=1, le=MAX_ITEMS)
     relevance: Literal[
         "high", "medium", "low", "unrelated", "unknown"
     ]
@@ -35,10 +36,6 @@ class _Label(BaseModel):
         "positive", "negative", "neutral", "mixed", "unknown"
     ]
     assets: list[Ticker] = Field(max_length=10)
-    potential_impact: str = Field(
-        min_length=1, max_length=400, pattern=r"\S"
-    )
-    uncertainty: float = Field(ge=0, le=1, allow_inf_nan=False)
 
     @field_validator("assets")
     @classmethod
@@ -46,6 +43,14 @@ class _Label(BaseModel):
         if len(set(assets)) != len(assets):
             raise ValueError("Duplicate asset")
         return assets
+
+
+class _Label(Reference):
+    index: int = Field(ge=1, le=MAX_ITEMS)
+    potential_impact: str = Field(
+        min_length=1, max_length=400, pattern=r"\S"
+    )
+    uncertainty: float = Field(ge=0, le=1, allow_inf_nan=False)
 
 
 class _Batch(BaseModel):
@@ -103,7 +108,11 @@ def _prompt(
 
 
 def classify_matches(
-    report: dict, articles: list[NewsItem], cutoff: datetime
+    report: dict,
+    articles: list[NewsItem],
+    cutoff: datetime,
+    *,
+    provider: SwarmsProvider | None = None,
 ) -> dict:
     """Bind results to original source IDs only after validating the full batch."""
     if report["status"] != "alert" or not articles:
@@ -124,20 +133,22 @@ def classify_matches(
         )
 
     result = {"schema_version": 1}
-    try:
-        load_env()
-        if (
-            "AUTOHEDGE_MODEL_SENTIMENT" not in os.environ
-            and "AUTOHEDGE_MODEL" not in os.environ
-        ):
-            return {"status": "not_configured"}
-        config = ResearchConfig.from_env()
-    except (ValueError, OSError):
-        return {"status": "configuration_error"}
-    result["model"] = config.sentiment
+    if provider is None:
+        try:
+            load_env()
+            if (
+                "AUTOHEDGE_MODEL_SENTIMENT" not in os.environ
+                and "AUTOHEDGE_MODEL" not in os.environ
+            ):
+                return {"status": "not_configured"}
+            config = ResearchConfig.from_env()
+        except (ValueError, OSError):
+            return {"status": "configuration_error"}
+        provider = SwarmsProvider(config)
+    result["model"] = provider.config.sentiment
     prompt = _prompt(report, articles, cutoff)
     try:
-        raw = SwarmsProvider(config).analyze(prompt, role="sentiment")
+        raw = provider.analyze(prompt, role="sentiment")
     except BudgetError:
         return {**result, "status": "budget_blocked"}
     except Exception:  # noqa: BLE001 - shield SDK errors and provider payloads
