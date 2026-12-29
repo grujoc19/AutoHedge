@@ -2,6 +2,7 @@
 
 import io
 import json
+import sqlite3
 import tempfile
 import unittest
 from contextlib import closing, redirect_stderr, redirect_stdout
@@ -209,6 +210,67 @@ class StreamTests(unittest.TestCase):
         live, stored = map(json.loads, output.getvalue().splitlines())
         self.assertEqual(live, stored)
 
+    def test_flow_cli_replays_closed_windows_offline(self):
+        end = NOW // 30_000 * 30_000
+        start = end - 180_000
+        times = (
+            [start - 1]
+            + [start + i * 30_000 for i in range(6)]
+            + [end]
+        )
+        for i, t in enumerate(times):
+            raw = frame(a=i, T=t, E=t, q="3" if i == 6 else "1")
+            self.store.save(parse_trade(raw, SYMBOL, t))
+        args = ["--db", str(self.path), "--check-flow"]
+        output = io.StringIO()
+        with (
+            patch("autohedge.market.connect") as connect,
+            redirect_stdout(output),
+        ):
+            self.assertEqual(main(args), 0)
+            self.assertEqual(main([*args, "--as-of-ms", str(NOW)]), 0)
+            self.assertEqual(
+                main(
+                    [
+                        *args,
+                        "--volume-multiple",
+                        "4",
+                        "--taker-pct",
+                        "90",
+                    ]
+                ),
+                0,
+            )
+            self.assertEqual(
+                main([*args, "--as-of-ms", str(end - 1)]), 1
+            )
+            connect.assert_not_called()
+        live, replay, custom, early = map(
+            json.loads, output.getvalue().splitlines()
+        )
+        self.assertEqual(live, replay)
+        self.assertEqual(live["alerts"], ["volume_spike"])
+        self.assertEqual(custom["status"], "normal")
+        self.assertEqual(custom["taker_pct"], 90)
+        self.assertEqual(early["status"], "unavailable")
+        with (
+            closing(TradeStore(self.path, read_only=True)) as reader,
+            self.assertRaises(sqlite3.OperationalError),
+        ):
+            reader.save(parse_trade(frame(), SYMBOL, NOW))
+
+    def test_flow_cli_does_not_create_missing_db(self):
+        missing = self.path.with_name("missing.db")
+        with (
+            patch("autohedge.market.connect") as connect,
+            redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(
+                main(["--db", str(missing), "--check-flow"]), 1
+            )
+            connect.assert_not_called()
+        self.assertFalse(missing.exists())
+
     def test_invalid_cli_selection_rejected_before_connection(self):
         with (
             patch("autohedge.market.connect") as connect,
@@ -217,6 +279,15 @@ class StreamTests(unittest.TestCase):
             for args in (
                 ["--symbol", "BTC/USDT"],
                 ["--limit", "0"],
+                ["--check-flow", "--watch"],
+                ["--check-flow", "--latest", "1"],
+                ["--check-flow", "--limit", "1"],
+                ["--as-of-ms", "1"],
+                ["--volume-multiple", "2"],
+                ["--taker-pct", "75"],
+                ["--check-flow", "--volume-multiple", "1"],
+                ["--check-flow", "--taker-pct", "50"],
+                ["--check-flow", "--as-of-ms", "-1"],
                 ["--watch", "--latest", "1"],
             ):
                 with self.assertRaises(SystemExit):

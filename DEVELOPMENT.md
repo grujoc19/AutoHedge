@@ -373,15 +373,64 @@ without a withdrawal, and a sustained change can enter the rolling
 baseline. An alert alone cannot establish an on-chain event or authorize
 a trade. Repeating the check can return the same alert.
 
+## Phase 3 Binance flow screen
+
+`autohedge market --symbol BTCUSDT --check-flow` runs once against the
+existing SQLite file in read-only mode. Pass `--db PATH` for a custom
+location. No network request, model call or order is involved. The JSON
+report uses rule `binance_spot_flow_v1`. Reproduce a report by passing
+its `as_of_ms` to `--as-of-ms` and using the same symbol, data and thresholds.
+
+### Windows and evidence
+
+The cutoff defaults to the current UTC Unix time in milliseconds. Both
+exchange event time and local receipt must be at or before that cutoff.
+The screen floors the cutoff to a UTC 30-second boundary. It groups by
+exchange trade time into six consecutive half-open intervals ending at
+that boundary. A trade exactly on a boundary belongs to the next window.
+
+For coverage, require a trade before the first window and another at or
+after the last window's end. These two trades contribute no volume. Their
+aggregate IDs bracket the evidence for the selected symbol. IDs must be
+consecutive in trade-time order and adjacent trades at most 30 seconds
+apart. Missing coverage, an empty window, invalid quantities or unknown
+taker sides yield `unavailable` with a reason and exit code 1. Just after a
+boundary the next trade may still be in transit. Quiet pairs may never
+satisfy coverage. A missing database produces a diagnostic on stderr.
+
+### Research alerts
+
+The arrays `aggregate_counts` and `base_volumes` run from oldest to newest.
+Each aggregate contributes its base quantity once. For BTCUSDT this is BTC.
+A buyer taking liquidity counts toward buys and a seller taking liquidity
+toward sells. These are executed trades, independent of resting book depth.
+
+- `volume_spike` requires the final window to reach at least three times
+  the median volume of the five preceding windows. Change the multiple
+  with `--volume-multiple N` (integer, 2–1000).
+- `buy_pressure` or `sell_pressure` requires a single taker side to account
+  for at least 80% of the final window's volume. Set `--taker-pct PCT`
+  (integer, 51–100) to change that threshold. Require at least five
+  aggregate trades and volume at least equal to the prior median to
+  limit alerts on small samples.
+
+The screen compares decimal amounts before rounding shares and ratios for
+display. A successful evaluation exits 0. Inspect `status` for `normal` or
+`alert` and `alerts` for every triggered rule. These thresholds are initial
+research settings. Short windows can be noisy and a few large orders can
+dominate the result. Predictive value and false-positive rates remain
+unmeasured. Repeating the check can return the same alert.
+
 ## Prioritized work
 
 1. **Phase 1 verification** — compare estimates with actual provider
    invoices before relying on budgets in continuous operation.
 2. **Phase 2 follow-up** — revisit BlockBeats access and supply an SEC
    contact before testing the optional news feeds.
-3. **Phases 3–4** — validate the liquidity screen on longer histories.
-   Add local Binance volume and taker imbalance checks before optional
-   interpretation. Keep transfers, swaps and pool liquidity events distinct.
+3. **Phases 3–4** — evaluate the liquidity and flow screens on longer
+   histories. Correlate alerts with news available at the same cutoff
+   before optional interpretation. Keep transfers, swaps and pool
+   liquidity events distinct.
 4. **Phase 5** — aggregate evidence into expiring signals with invalidation
    conditions. Default to NO TRADE on missing or conflicting evidence.
 5. **Phase 6** — gate every simulated order with independent deterministic

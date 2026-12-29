@@ -6,6 +6,7 @@ import re
 import sqlite3
 import sys
 import time
+from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import asdict, dataclass
 from decimal import Decimal
@@ -21,6 +22,7 @@ from websockets.sync.client import connect
 ENDPOINT = "wss://data-stream.binance.vision/ws"
 IDLE_SECONDS = 30
 MAX_RETRIES = 5
+MAX_CLOCK_SKEW_MS = 5000
 
 
 class StreamError(Exception):
@@ -100,15 +102,23 @@ def parse_trade(
         raise StreamError("invalid_trade") from exc
     if trade.received_ms - trade.trade_ms > IDLE_SECONDS * 1000:
         raise StreamError("stale_trade")
-    if trade.event_ms - trade.received_ms > 5000:
+    if trade.event_ms - trade.received_ms > MAX_CLOCK_SKEW_MS:
         raise StreamError("clock_skew")
     return trade
 
 
 class TradeStore:
-    """One local writer connection, with ordering and IDs scoped to a symbol."""
+    """Local trade storage with ordering and IDs scoped to a symbol."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, read_only: bool = False):
+        if read_only:
+            self.db = sqlite3.connect(
+                path.resolve().as_uri() + "?mode=ro",
+                uri=True,
+                timeout=10,
+            )
+            self.db.row_factory = sqlite3.Row
+            return
         path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
         self.db = sqlite3.connect(path, timeout=10)
         self.db.row_factory = sqlite3.Row
@@ -153,6 +163,32 @@ class TradeStore:
             if previous is None
             else max(0, trade.aggregate_id - previous - 1)
         )
+
+    def interval(
+        self, symbol: str, *, start_ms: int, as_of_ms: int
+    ) -> Iterator[Trade]:
+        """Stream trades in exchange order, using only data known by the cutoff."""
+        start = _integer(start_ms)
+        cutoff = _integer(as_of_ms)
+        # Reuse the receipt index, allowing the same clock skew as ingestion.
+        rows = self.db.execute(
+            """
+            SELECT * FROM binance_agg_trades
+            WHERE symbol=? AND received_ms BETWEEN ? AND ?
+              AND event_ms <= ? AND trade_ms BETWEEN ? AND ?
+            ORDER BY trade_ms, aggregate_id
+            """,
+            (
+                _symbol(symbol),
+                start - MAX_CLOCK_SKEW_MS,
+                cutoff,
+                cutoff,
+                start,
+                cutoff,
+            ),
+        )
+        for row in rows:
+            yield Trade(**row)
 
     def recent(
         self, symbol: str, limit: int, *, as_of_ms: int | None = None
@@ -246,6 +282,19 @@ def collect(symbol: str, store: TradeStore, limit: int | None):
             time.sleep(delay)
 
 
+def _volume_multiple(value: str) -> int:
+    result = int(value)
+    if not 2 <= result <= 1000:
+        raise argparse.ArgumentTypeError(
+            "Expected a multiple from 2 to 1000"
+        )
+    return result
+
+
+def _cutoff(value: str) -> int:
+    return _integer(int(value))
+
+
 def main(args: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="autohedge market",
@@ -272,12 +321,62 @@ def main(args: list[str]) -> int:
         type=int,
         help="Read N local records without a network connection.",
     )
+    mode.add_argument(
+        "--check-flow",
+        action="store_true",
+        help="Screen six completed 30-second windows of local trades offline.",
+    )
+    parser.add_argument(
+        "--as-of-ms",
+        type=_cutoff,
+        help="Replay at a UTC Unix millisecond cutoff.",
+    )
+    parser.add_argument(
+        "--volume-multiple",
+        type=_volume_multiple,
+        metavar="N",
+        help="Volume multiple of the median (2–1000, default 3).",
+    )
+    parser.add_argument(
+        "--taker-pct",
+        type=int,
+        choices=range(51, 101),
+        metavar="PCT",
+        help="Dominant taker volume share (51–100, default 80).",
+    )
     options = parser.parse_args(args)
+    if not options.check_flow and any(
+        value is not None
+        for value in (
+            options.as_of_ms,
+            options.volume_multiple,
+            options.taker_pct,
+        )
+    ):
+        parser.error("Flow options require --check-flow")
     if options.limit < 1 or (
         options.latest is not None and options.latest < 1
     ):
         parser.error("Counts must be positive")
     try:
+        if options.check_flow:
+            from autohedge.flow import assess_flow
+
+            cutoff = options.as_of_ms
+            if cutoff is None:
+                cutoff = time.time_ns() // 1_000_000
+            with closing(
+                TradeStore(options.db.expanduser(), read_only=True)
+            ) as store:
+                report = assess_flow(
+                    store,
+                    options.symbol,
+                    as_of_ms=cutoff,
+                    volume_multiple=options.volume_multiple or 3,
+                    taker_pct=options.taker_pct or 80,
+                )
+            print(json.dumps(report))
+            return int(report["status"] == "unavailable")
         with closing(TradeStore(options.db.expanduser())) as store:
             if options.latest:
                 trades = store.recent(options.symbol, options.latest)

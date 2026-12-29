@@ -70,6 +70,22 @@ The public market data stream requires no API key. The collector writes
 JSON lines and saves trades locally. See [market data](DEVELOPMENT.md#phase-2-market-data)
 for continuous collection, connection limits and gaps.
 
+## Screen Binance volume and buying or selling pressure
+
+Run `autohedge market --symbol BTCUSDT --watch` for about four minutes on
+an active pair. Keep collecting and run this check in a second terminal
+from the same directory.
+
+```bash
+autohedge market --symbol BTCUSDT --check-flow
+```
+
+This offline check compares the latest completed 30-second window with
+five earlier windows. A volume spike and one-sided taker activity can
+trigger separate alerts. A partial history or missing trades can produce
+`unavailable`. See [Binance flow screening](DEVELOPMENT.md#phase-3-binance-flow-screen)
+for thresholds, data quality checks and historical replay.
+
 ## Collect DEX Screener pool snapshots
 
 For a single pool, specify its chain and pool address. This example collects
