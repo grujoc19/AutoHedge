@@ -17,7 +17,7 @@ from autohedge.news.feeds import FEEDS, parse_feed
 from autohedge.news.store import NewsStore
 
 MAX_BYTES = 2 * 1024 * 1024
-DEFAULT_FEEDS = ("coindesk", "blockbeats", "fed", "ethereum")
+DEFAULT_FEEDS = ("coindesk", "fed", "ethereum")
 USER_AGENT = (
     "AutoHedge/0.1.5 (+https://github.com/grujoc19/AutoHedge)"
 )
@@ -159,7 +159,7 @@ def main(args: list[str]) -> int:
         "--feed",
         action="append",
         choices=FEEDS,
-        help="Repeat to select feeds. Defaults to all except SEC.",
+        help="Repeat to select feeds. Defaults to CoinDesk, Fed and Ethereum.",
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(

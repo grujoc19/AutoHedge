@@ -199,7 +199,7 @@ model keys. Respect each publisher's terms and request limits.
 | Name | HTTPS destination | Selection |
 | --- | --- | --- |
 | `coindesk` | `www.coindesk.com` | Default |
-| `blockbeats` | `api.theblockbeats.news` | Default |
+| `blockbeats` | `api.theblockbeats.news` | Explicit opt-in |
 | `fed` | `www.federalreserve.gov` | Default |
 | `ethereum` | `blog.ethereum.org` | Default |
 | `sec` | `www.sec.gov` | Explicit opt-in |
@@ -209,9 +209,10 @@ contact email in the environment, then use `autohedge news --feed sec`.
 Only the SEC request receives this value. The Block is deferred until feed
 access and reuse terms have been checked. The Ethereum feed uses the English path
 `/en/feed.xml` directly. CoinDesk, the Fed and Ethereum were verified
-with live data. The BlockBeats host returned a proxy error in the
-development environment. For a pass limited to verified feeds run
-`autohedge news --feed coindesk --feed fed --feed ethereum`.
+with live data and form the default selection. Use `--feed blockbeats`
+to try the original feed explicitly. The development proxy rejected that host.
+The alternative host `api.blockbeats.cn` returned "Invalid App Key" for the
+same path, so the collector does not send requests to it.
 SEC still needs an identifying contact to test.
 
 ### Collection behavior
@@ -270,7 +271,8 @@ Install the checkout again to pick up `websockets`. The collector uses the
 [public Binance Spot stream](https://github.com/binance/binance-spot-api-docs/blob/master/web-socket-streams.md)
 at `wss://data-stream.binance.vision/ws/<lowercase-symbol>@aggTrade`.
 The network must allow WebSocket upgrades over TLS on port 443. Local tests
-cover WebSocket delivery and recovery. Live access remains unverified.
+cover WebSocket delivery and recovery. A live BTCUSDT check received three
+consecutive aggregate IDs and replayed all three from SQLite.
 
 - `autohedge market` waits for one new BTCUSDT aggregate trade. Use
   `--symbol ETHUSDT` to change the pair and `--limit 10` to stop after ten
@@ -301,12 +303,44 @@ same timeout. Retry delays are 1, 2, 4, 8 and 16 seconds. A new trade after
 stop collection immediately. The collector uses no models, account endpoints
 or order APIs.
 
+### DEX Screener snapshots
+
+`autohedge dex --chain CHAIN --pair POOL` makes one public HTTPS GET to
+[`api.dexscreener.com/latest/dex/pairs/{chainId}/{pairId}`](https://docs.dexscreener.com/api/reference).
+Use a lowercase chain ID and the address of a specific liquidity pool.
+The collector normalizes 20-byte EVM addresses to lowercase and preserves
+case for Base58 addresses of 32–44 characters. These checks cover format
+only. Verify pool and token identities independently. The collector has no
+wallet access and needs no API key or model service.
+
+- A successful request must yield one matching pool with a positive native
+  price. Each JSON line records chain, DEX, pool, base and quote addresses,
+  native and USD prices, USD liquidity, five-minute and 24-hour volume,
+  five-minute price change in percent and five-minute buy and sell counts.
+  Decimal metrics are strings. Unavailable optional metrics are JSON
+  `null`. Rolling windows overlap, so adding them double-counts activity.
+- `received_ms` is the local UTC Unix time in milliseconds after reading
+  the response. The upstream data may have been cached. Pool creation time
+  cannot establish the age of a quote. Each poll records a separate
+  observation, even when values repeat.
+- Use `--latest N` to read the newest 1–10000 local observations offline.
+  For point-in-time queries, `SnapshotStore.recent(chain, pair, limit,
+  as_of_ms=t)` includes only rows received by `t`. SQLite defaults to
+  `.autohedge/dex.sqlite3`. Use `--db PATH` for another location and plan
+  for disk growth during continuous collection.
+- `--watch SECONDS` waits 30–86400 seconds between successful requests.
+  Each request has a 15-second network inactivity timeout, a 512 KiB body
+  limit and no redirects. A failed request, including HTTP 429, stops the
+  run with a diagnostic on stderr and exit code 1. Respect provider limits
+  before restarting. No stale row is emitted as a fresh observation.
+
 ## Prioritized work
 
 1. **Phase 1 verification** — compare estimates with actual provider
    invoices before relying on budgets in continuous operation.
-2. **Phase 2 next** — verify live Binance, BlockBeats and SEC access.
-   Add replayable DEX Screener snapshots.
+2. **Phase 2 verification** — verify the DEX Screener example against the
+   live API. Revisit BlockBeats access and supply an SEC contact before
+   testing the optional news feeds.
 3. **Phases 3–4** — run local anomaly detection before optional interpretation.
    Keep transfers, swaps and pool liquidity events distinct.
 4. **Phase 5** — aggregate evidence into expiring signals with invalidation

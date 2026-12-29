@@ -70,6 +70,21 @@ The public market data stream requires no API key. The collector writes
 JSON lines and saves trades locally. See [market data](DEVELOPMENT.md#phase-2-market-data)
 for continuous collection, connection limits and gaps.
 
+## Collect DEX Screener pool snapshots
+
+For a single pool, specify its chain and pool address. This example collects
+one Uniswap USDC/WETH observation on Ethereum and reads it back offline.
+
+```bash
+pair=0xB4e16d0168e52d35CaCD2c6185b44281Ec28C9Dc
+autohedge dex --chain ethereum --pair "$pair"
+autohedge dex --chain ethereum --pair "$pair" --latest 1
+```
+
+Add `--watch 60` to the collection command to poll once a minute.
+See [DEX Screener snapshots](DEVELOPMENT.md#dex-screener-snapshots) for
+supported address formats, timing and data quality limits.
+
 ## Contributing
 
 Run checks locally before pushing. This fork has no automated GitHub Actions checks.
