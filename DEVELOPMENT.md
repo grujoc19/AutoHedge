@@ -207,8 +207,12 @@ model keys. Respect each publisher's terms and request limits.
 For the SEC provide an identifying `AUTOHEDGE_SEC_USER_AGENT` with a
 contact email in the environment, then use `autohedge news --feed sec`.
 Only the SEC request receives this value. The Block is deferred until feed
-access and reuse terms have been checked. The configured publisher URLs
-need a live check where these domains are reachable.
+access and reuse terms have been checked. The Ethereum feed uses the English path
+`/en/feed.xml` directly. CoinDesk, the Fed and Ethereum were verified
+with live data. The BlockBeats host returned a proxy error in the
+development environment. For a pass limited to verified feeds run
+`autohedge news --feed coindesk --feed fed --feed ethereum`.
+SEC still needs an identifying contact to test.
 
 ### Collection behavior
 
@@ -264,7 +268,7 @@ the caller's responsibility.
 
 1. **Phase 1 verification** — compare estimates with actual provider
    invoices before relying on budgets in continuous operation.
-2. **Phase 2 next** — verify the public feeds with live access. Add
+2. **Phase 2 next** — verify BlockBeats and SEC access. Add
    Binance WebSocket ingestion, stale data monitoring and DEX Screener
    snapshots as independent, replayable data sources.
 3. **Phases 3–4** — run local anomaly detection before optional interpretation.

@@ -23,7 +23,7 @@ FEEDS = {
     "coindesk": "https://www.coindesk.com/arc/outboundfeeds/rss/",
     "blockbeats": "https://api.theblockbeats.news/v1/open-api/home-xml?lang=en",
     "fed": "https://www.federalreserve.gov/feeds/press_all.xml",
-    "ethereum": "https://blog.ethereum.org/feed.xml",
+    "ethereum": "https://blog.ethereum.org/en/feed.xml",
     "sec": "https://www.sec.gov/newsroom/press-releases.rss",
 }
 
