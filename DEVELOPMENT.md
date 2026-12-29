@@ -334,15 +334,54 @@ wallet access and needs no API key or model service.
   run with a diagnostic on stderr and exit code 1. Respect provider limits
   before restarting. No stale row is emitted as a fresh observation.
 
+The README's Ethereum example returned a live Uniswap WETH/USDC snapshot.
+Its addresses, metrics and receipt time matched the offline SQLite replay.
+
+## Phase 3 liquidity screen
+
+Run `autohedge dex --chain CHAIN --pair POOL --check-liquidity` against
+the collector's existing SQLite file. Use `--db PATH` if needed. This is
+a one-shot, read-only check. It requires no network, LLM or API key. It
+writes a JSON report to stdout and leaves the observations unchanged.
+
+The `dex_liquidity_drop_v1` rule uses the six most recent receipts at or
+before the evaluation time. The default cutoff is the local clock. For
+reproducible replay, pass `--as-of-ms T` with a UTC Unix timestamp in
+milliseconds, for example a prior report's `as_of_ms`. The chain, pool
+and list of receipt times (newest first) identify the source rows.
+
+1. Require one DEX and consistent base and quote addresses throughout.
+   Each interval must be 30–120 seconds inclusive. The newest receipt
+   must be at most 120 seconds old at the cutoff. Missing or invalid
+   liquidity, an incomplete window or a zero median prevents evaluation.
+2. Take the median of the **five earlier** USD liquidity readings. The
+   median reduces the influence of a single outlier. Compare the latest
+   value to that reference with decimal arithmetic before rounding.
+3. Return `alert` when the decline reaches `--drop-pct` (an integer from
+   1 through 100, default 20), otherwise return `normal`. The signed
+   `change_pct` is rounded to six decimal places for display. A reported
+   zero against a positive reference is a 100% drop. Both successful
+   outcomes exit 0. Check the JSON status to tell them apart.
+4. An unusable window returns `unavailable` with a reason and exits 1.
+   A missing database or SQLite failure emits a diagnostic on stderr and
+   exits 1. The check never creates a missing database.
+
+The 20% threshold and five-observation baseline are initial research
+settings. They have no measured false-positive rate yet. Several polls
+may reflect one cached quote. Asset repricing can lower USD liquidity
+without a withdrawal, and a sustained change can enter the rolling
+baseline. An alert alone cannot establish an on-chain event or authorize
+a trade. Repeating the check can return the same alert.
+
 ## Prioritized work
 
 1. **Phase 1 verification** — compare estimates with actual provider
    invoices before relying on budgets in continuous operation.
-2. **Phase 2 verification** — verify the DEX Screener example against the
-   live API. Revisit BlockBeats access and supply an SEC contact before
-   testing the optional news feeds.
-3. **Phases 3–4** — run local anomaly detection before optional interpretation.
-   Keep transfers, swaps and pool liquidity events distinct.
+2. **Phase 2 follow-up** — revisit BlockBeats access and supply an SEC
+   contact before testing the optional news feeds.
+3. **Phases 3–4** — validate the liquidity screen on longer histories.
+   Add local Binance volume and taker imbalance checks before optional
+   interpretation. Keep transfers, swaps and pool liquidity events distinct.
 4. **Phase 5** — aggregate evidence into expiring signals with invalidation
    conditions. Default to NO TRADE on missing or conflicting evidence.
 5. **Phase 6** — gate every simulated order with independent deterministic

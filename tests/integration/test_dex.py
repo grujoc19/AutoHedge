@@ -2,6 +2,7 @@
 
 import io
 import json
+import sqlite3
 import tempfile
 import unittest
 from contextlib import closing, redirect_stderr, redirect_stdout
@@ -266,6 +267,72 @@ class CollectorTests(unittest.TestCase):
         with closing(SnapshotStore(self.db)) as store:
             self.assertEqual(store.recent("ethereum", PAIR, 10), [])
 
+    def test_offline_liquidity_replay_and_read_only_database(self):
+        with closing(SnapshotStore(self.db)) as store:
+            for i in range(6):
+                raw = payload(
+                    liquidity={"usd": 75 if i == 0 else 100}
+                )
+                store.save(
+                    parse_snapshot(
+                        raw, "ethereum", PAIR, NOW - i * 60_000
+                    )
+                )
+        with (
+            closing(SnapshotStore(self.db, read_only=True)) as reader,
+            self.assertRaises(sqlite3.OperationalError),
+        ):
+            reader.save(
+                parse_snapshot(payload(), "ethereum", PAIR, NOW + 1)
+            )
+        output = io.StringIO()
+        args = [*self.args, "--check-liquidity"]
+        with (
+            patch("autohedge.dex.httpx.Client") as factory,
+            patch(
+                "autohedge.dex.time.time_ns",
+                return_value=NOW * 1_000_000,
+            ),
+            redirect_stdout(output),
+        ):
+            self.assertEqual(main(args), 0)
+            self.assertEqual(
+                main(
+                    [
+                        *args,
+                        "--drop-pct",
+                        "26",
+                        "--as-of-ms",
+                        str(NOW),
+                    ]
+                ),
+                0,
+            )
+            self.assertEqual(
+                main([*args, "--as-of-ms", str(NOW - 1)]), 1
+            )
+            factory.assert_not_called()
+        reports = list(
+            map(json.loads, output.getvalue().splitlines())
+        )
+        self.assertEqual(
+            [r["status"] for r in reports],
+            ["alert", "normal", "unavailable"],
+        )
+        self.assertEqual(reports[1]["threshold_pct"], 26)
+        self.assertEqual(reports[2]["reason"], "insufficient_history")
+
+    def test_missing_liquidity_database_is_not_created(self):
+        with (
+            redirect_stderr(io.StringIO()),
+            patch("autohedge.dex.httpx.Client") as factory,
+        ):
+            self.assertEqual(
+                main([*self.args, "--check-liquidity"]), 1
+            )
+            factory.assert_not_called()
+        self.assertFalse(self.db.exists())
+
     def test_invalid_options_rejected_locally(self):
         with (
             patch("autohedge.dex.httpx.Client") as factory,
@@ -275,6 +342,12 @@ class CollectorTests(unittest.TestCase):
                 ["--chain", "../example"],
                 ["--pair", PAIR + "?foo"],
                 ["--latest", "0"],
+                ["--as-of-ms", str(NOW)],
+                ["--drop-pct", "25"],
+                ["--check-liquidity", "--drop-pct", "0"],
+                ["--check-liquidity", "--as-of-ms", "-1"],
+                ["--check-liquidity", "--watch", "60"],
+                ["--check-liquidity", "--latest", "1"],
                 ["--watch", "29"],
                 ["--watch", "60", "--latest", "2"],
             ]:

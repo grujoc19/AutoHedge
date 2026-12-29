@@ -193,7 +193,14 @@ def fetch(client: httpx.Client, chain: str, pair: str) -> Snapshot:
 class SnapshotStore:
     """Keep distinct observations even if all rolling metrics are unchanged."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, read_only: bool = False):
+        if read_only:
+            self.db = sqlite3.connect(
+                path.resolve().as_uri() + "?mode=ro",
+                uri=True,
+                timeout=10,
+            )
+            return
         path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
         self.db = sqlite3.connect(path, timeout=10)
         self.db.executescript("""
@@ -250,6 +257,10 @@ class SnapshotStore:
         return [Snapshot(*row) for row in rows]
 
 
+def _timestamp_arg(value: str) -> int:
+    return _timestamp(int(value))
+
+
 def main(args: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="autohedge dex",
@@ -278,7 +289,30 @@ def main(args: list[str]) -> int:
         metavar="N",
         help="Read N local snapshots offline.",
     )
+    mode.add_argument(
+        "--check-liquidity",
+        action="store_true",
+        help="Compare the latest local USD liquidity to the previous five readings.",
+    )
+    parser.add_argument(
+        "--as-of-ms",
+        type=_timestamp_arg,
+        help="Replay the check at this UTC Unix millisecond.",
+    )
+    parser.add_argument(
+        "--drop-pct",
+        type=int,
+        choices=range(1, 101),
+        metavar="PCT",
+        help="Alert on a drop of 1–100 percent (default 20).",
+    )
     options = parser.parse_args(args)
+    if not options.check_liquidity and (
+        options.as_of_ms is not None or options.drop_pct is not None
+    ):
+        parser.error(
+            "--as-of-ms and --drop-pct require --check-liquidity"
+        )
     if options.watch is not None and not 30 <= options.watch <= 86400:
         parser.error("--watch must be between 30 and 86400 seconds")
     if (
@@ -287,7 +321,30 @@ def main(args: list[str]) -> int:
     ):
         parser.error("--latest must be between 1 and 10000")
     try:
-        with closing(SnapshotStore(options.db.expanduser())) as store:
+        with closing(
+            SnapshotStore(
+                options.db.expanduser(),
+                read_only=options.check_liquidity,
+            )
+        ) as store:
+            if options.check_liquidity:
+                from autohedge.liquidity import (
+                    DEFAULT_DROP_PCT,
+                    assess_liquidity,
+                )
+
+                cutoff = options.as_of_ms
+                if cutoff is None:
+                    cutoff = time.time_ns() // 1_000_000
+                report = assess_liquidity(
+                    store,
+                    options.chain,
+                    options.pair,
+                    as_of_ms=cutoff,
+                    drop_pct=options.drop_pct or DEFAULT_DROP_PCT,
+                )
+                print(json.dumps(report))
+                return int(report["status"] == "unavailable")
             if options.latest:
                 for item in store.recent(
                     options.chain, options.pair, options.latest
