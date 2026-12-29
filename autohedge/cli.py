@@ -194,6 +194,7 @@ Examples:
   autohedge --help       Show this help
   autohedge --version    Show version
   autohedge compare --help  Compare news classifiers on fixed examples
+  autohedge evaluate --help  Measure Binance flow alerts on historical trades
   autohedge news --help  Collect or inspect RSS and Atom news
   autohedge dex --help     Collect or inspect DEX Screener pools
   autohedge market --help  Collect or inspect Binance Spot trades
@@ -225,6 +226,10 @@ def main() -> None:
         from autohedge.dex import main as dex_main
 
         sys.exit(dex_main(sys.argv[2:]))
+    if sys.argv[1:2] == ["evaluate"]:
+        from autohedge.evaluate import main as evaluate_main
+
+        sys.exit(evaluate_main(sys.argv[2:]))
     if sys.argv[1:2] == ["market"]:
         from autohedge.market import main as market_main
 

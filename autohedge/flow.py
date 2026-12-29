@@ -1,5 +1,6 @@
 """Offline screening of Binance Spot volume and aggressive taker flow."""
 
+from collections.abc import Sequence
 from decimal import Decimal, localcontext
 from statistics import median
 
@@ -16,15 +17,7 @@ BASELINE_SIZE = 5
 MIN_TAKER_TRADES = 5
 
 
-def assess_flow(
-    store: TradeStore,
-    symbol: str,
-    *,
-    as_of_ms: int,
-    volume_multiple: int = 3,
-    taker_pct: int = 80,
-) -> dict:
-    """Compare the last closed UTC window to five non-overlapping predecessors."""
+def check_thresholds(volume_multiple: int, taker_pct: int):
     if (
         type(volume_multiple) is not int
         or not 2 <= volume_multiple <= 1000
@@ -36,6 +29,44 @@ def assess_flow(
         raise ValueError(
             "Expected an integer taker percentage from 51 to 100"
         )
+
+
+def flow_alerts(
+    volumes: Sequence[Decimal],
+    buys: Decimal,
+    trades: int,
+    *,
+    volume_multiple: int,
+    taker_pct: int,
+) -> list[str]:
+    """Apply the rule to complete windows, oldest first. Shared with replay.
+
+    Buys and trades describe the last window. The caller sets a decimal
+    precision that keeps these products exact.
+    """
+    baseline = median(volumes[:-1])
+    current = volumes[-1]
+    alerts = []
+    if current >= volume_multiple * baseline:
+        alerts.append("volume_spike")
+    if trades >= MIN_TAKER_TRADES and current >= baseline:
+        if buys * 100 >= current * taker_pct:
+            alerts.append("buy_pressure")
+        elif (current - buys) * 100 >= current * taker_pct:
+            alerts.append("sell_pressure")
+    return alerts
+
+
+def assess_flow(
+    store: TradeStore,
+    symbol: str,
+    *,
+    as_of_ms: int,
+    volume_multiple: int = 3,
+    taker_pct: int = 80,
+) -> dict:
+    """Compare the last closed UTC window to five non-overlapping predecessors."""
+    check_thresholds(volume_multiple, taker_pct)
     symbol = _symbol(symbol)
     end = _integer(as_of_ms) // WINDOW_MS * WINDOW_MS
     start = end - (BASELINE_SIZE + 1) * WINDOW_MS
@@ -102,14 +133,13 @@ def assess_flow(
         baseline = median(volumes[:-1])
         current = volumes[-1]
         sells = current - buys
-        alerts = []
-        if current >= volume_multiple * baseline:
-            alerts.append("volume_spike")
-        if counts[-1] >= MIN_TAKER_TRADES and current >= baseline:
-            if buys * 100 >= current * taker_pct:
-                alerts.append("buy_pressure")
-            elif sells * 100 >= current * taker_pct:
-                alerts.append("sell_pressure")
+        alerts = flow_alerts(
+            volumes,
+            buys,
+            counts[-1],
+            volume_multiple=volume_multiple,
+            taker_pct=taker_pct,
+        )
 
         return {
             **report,

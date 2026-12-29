@@ -86,6 +86,20 @@ trigger separate alerts. A partial history or missing trades can produce
 `unavailable`. See [Binance flow screening](DEVELOPMENT.md#phase-3-binance-flow-screen)
 for thresholds, data quality checks and historical replay.
 
+## Measure flow alerts on historical trades
+
+Test whether the flow alerts preceded price moves using Binance's public
+daily trade archives. No account or API key is needed.
+
+```bash
+autohedge evaluate --symbol BTCUSDT --start 2026-11-01 --end 2026-11-07 --download --format text
+```
+
+A BTCUSDT day averages about 14 MB to download and takes a few seconds to
+replay. Later runs work offline without `--download`. See the
+[method and first results](DEVELOPMENT.md#phase-3-flow-evaluation).
+The default alerts have shown no usable edge so far.
+
 ## Collect DEX Screener pool snapshots
 
 For a single pool, specify its chain and pool address. This example collects
