@@ -137,6 +137,25 @@ class WebTests(unittest.TestCase):
         )
         self.assertIsNone(state["news"][0]["link"])
 
+    def test_large_feed_archive_does_not_hide_fresh_news(self):
+        store = NewsStore(self.news)
+        store.save("coindesk", [article("Fresh")], None, None)
+        # The Ethereum feed delivers years of posts, received afterwards.
+        archive = [
+            replace(
+                article(f"Post {n}", minutes=600 + n),
+                feed="ethereum",
+                received_at=article("x", minutes=1).received_at,
+            )
+            for n in range(700)
+        ]
+        store.save("ethereum", archive, None, None)
+        news = self.state()["news"]
+        self.assertEqual(
+            [n["title"] for n in news[:2]], ["Fresh", "Post 0"]
+        )
+        self.assertEqual(len(news), 30)
+
     def test_journal_from_before_web_research(self):
         journal = self.record()
         with journal._connect() as db:
