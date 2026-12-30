@@ -3,8 +3,9 @@
 import json
 import sqlite3
 from collections.abc import Mapping
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from itertools import islice
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -18,6 +19,7 @@ from autohedge.news.store import NewsStore
 ACTIVE_MS = 25 * MINUTE_MS
 MAX_FORECASTS = 200
 MAX_NEWS = 30
+NEWS_DAYS = 30
 MAX_POINTS = 1000
 
 
@@ -193,11 +195,12 @@ def _costs(now_ms: int) -> dict | None:
 def _news(path: Path, now_ms: int) -> list[dict] | None:
     if not path.is_file():
         return None
-    items = NewsStore(path, read_only=True).recent(
-        MAX_NEWS * 10,
-        as_of=datetime.fromtimestamp(now_ms / 1000, timezone.utc),
+    now = datetime.fromtimestamp(now_ms / 1000, timezone.utc)
+    # Newest publications first. A feed that delivers its whole archive at
+    # once would otherwise crowd out the others.
+    items = NewsStore(path, read_only=True).between(
+        now - timedelta(days=NEWS_DAYS), now
     )
-    items.sort(key=lambda i: i.published_at, reverse=True)
     return [
         {
             "feed": item.feed,
@@ -205,7 +208,7 @@ def _news(path: Path, now_ms: int) -> list[dict] | None:
             "link": _web_link(item.link),
             "at_ms": int(item.published_at.timestamp() * 1000),
         }
-        for item in items[:MAX_NEWS]
+        for item in islice(items, MAX_NEWS)
     ]
 
 
