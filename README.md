@@ -104,7 +104,8 @@ The default alerts have shown no usable edge so far.
 
 `autohedge forecast` watches the 60 most traded pairs for news and unusual
 price moves, asks your model for probabilities and tests them with play
-money. It never places real orders.
+money. Before each paper purchase a second model request looks for reasons
+against it and can stop it. It never places real orders.
 
 ```bash
 autohedge forecast --scan-only

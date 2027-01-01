@@ -9,6 +9,7 @@ RESEARCH_FOCUS = {
     "risk": "Identify downside, liquidity and data-quality risks. Do not approve trades.",
     "execution": "Assess hypothetical fill feasibility, slippage and costs. Do not issue orders.",
     "forecast": "Estimate calibrated probabilities of price outcomes after specific events.",
+    "review": "Find concrete flaws in proposed purchases. Only object, never propose trades.",
     "director": "Synthesize the evidence. Address disagreements and limitations in any specialist findings.",
 }
 

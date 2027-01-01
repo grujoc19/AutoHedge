@@ -10,7 +10,6 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
-from itertools import zip_longest
 from pathlib import Path
 
 import httpx
@@ -48,6 +47,11 @@ from autohedge.forecast.research import (
     investigate,
     supported,
 )
+from autohedge.forecast.review import (
+    Review,
+    build_review_prompt,
+    review,
+)
 from autohedge.news.feeds import ANNOUNCEMENTS, NewsItem
 from autohedge.news.store import NewsStore
 from autohedge.providers import SwarmsProvider
@@ -73,6 +77,7 @@ class Settings:
     slippage_bps: float = 5
     research_model: str | None = None
     max_searches: int = 25
+    review: bool = True
     limits: RiskLimits = field(default_factory=RiskLimits)
 
     def __post_init__(self):
@@ -303,43 +308,88 @@ def run_cycle(
             ]
         )
         attached = {item.source_id for c in chosen for item in c.news}
+        context = {
+            "as_of_ms": now_ms,
+            "horizon_ms": settings.horizon_ms,
+            "threshold_bps": settings.cost_bps,
+            "market": [f for f in measured if f.symbol in LEADERS],
+            "background": [
+                item
+                for item in background
+                if item.source_id not in attached
+            ][:BACKGROUND_ITEMS],
+        }
 
         def ask(
             record: Sequence[Mapping], research: str | None
         ) -> tuple[str, list[Answer]]:
             prompt = build_prompt(
                 chosen,
-                as_of_ms=now_ms,
-                horizon_ms=settings.horizon_ms,
-                threshold_bps=settings.cost_bps,
-                market=[f for f in measured if f.symbol in LEADERS],
-                background=[
-                    item
-                    for item in background
-                    if item.source_id not in attached
-                ][:BACKGROUND_ITEMS],
+                **context,
                 track_record=track_record(record),
                 research=research,
             )
             return request(prompt, len(chosen), provider)
 
         status, answers = ask(history, brief.text if brief else None)
-        controls = []
+        controls: list[Answer] = []
         if brief and answers:
             # Same events and time, own results, no web research.
             detail["research"]["control"], controls = ask(
                 control_view(history), None
             )
-        created_ms = clock()
-        for candidate, answer, control in zip_longest(
-            chosen[: len(answers)], answers, controls
-        ):
-            expected = estimate(
+        planned = {
+            answer.index: (
+                candidate,
                 answer,
-                candidate.features.outlook,
-                weight,
-                settings.cost_bps,
+                estimate(
+                    answer,
+                    candidate.features.outlook,
+                    weight,
+                    settings.cost_bps,
+                ),
             )
+            for candidate, answer in zip(
+                chosen[: len(answers)], answers, strict=True
+            )
+        }
+        reviews: dict[int, Review] = {}
+        purchases = {
+            index: (candidate, answer)
+            for index, (
+                candidate,
+                answer,
+                expected,
+            ) in planned.items()
+            if settings.review
+            and journal.preview(
+                expected,
+                now_ms=now_ms,
+                limits=settings.limits,
+                halted=halted(),
+            )
+            == "opened"
+        }
+        if purchases:
+            found, reviews = review(
+                build_review_prompt(
+                    purchases,
+                    **context,
+                    research=brief.text if brief else None,
+                ),
+                sorted(purchases),
+                provider,
+            )
+            detail["review"] = {
+                "status": found,
+                "purchases": len(purchases),
+            }
+        by_index = {control.index: control for control in controls}
+        # Entry prices must be later than every model answer.
+        created_ms = clock()
+        for index, (candidate, answer, expected) in planned.items():
+            control = by_index.get(index)
+            checked = reviews.get(index)
             row = journal.record(
                 candidate,
                 answer,
@@ -354,6 +404,8 @@ def run_cycle(
                 halted=halted(),
                 control=control,
                 research=brief.as_dict() if brief else None,
+                review=checked,
+                review_required=settings.review,
             )
             if row is None:
                 continue
@@ -378,6 +430,15 @@ def run_cycle(
                             }
                         }
                         if control
+                        else {}
+                    ),
+                    **(
+                        {
+                            "review": checked.model_dump(
+                                exclude={"index"}
+                            )
+                        }
+                        if checked
                         else {}
                     ),
                 }
@@ -474,6 +535,11 @@ def _parser() -> argparse.ArgumentParser:
         help="Web searches per UTC day (1-500, default 25). Forecasts continue without research afterwards.",
     )
     parser.add_argument(
+        "--no-review",
+        action="store_true",
+        help="Buy on paper without the second model request that can stop a purchase.",
+    )
+    parser.add_argument(
         "--symbols",
         type=int,
         default=60,
@@ -543,6 +609,7 @@ def main(args: list[str]) -> int:
             if options.research
             else None,
             max_searches=options.max_searches,
+            review=not options.no_review,
         )
     except ValueError as exc:
         parser.error(str(exc))

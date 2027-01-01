@@ -311,7 +311,6 @@ class SwarmsIntegrationTests(unittest.TestCase):
         )
 
     def test_structured_director_output(self):
-
         source = self._volume_source()
         app = AutoHedge(
             output_dir=self.directory,
@@ -334,7 +333,6 @@ class SwarmsIntegrationTests(unittest.TestCase):
         self.assertIsNone(app.conversation)
 
     def test_selected_specialists_use_own_models_and_no_tools(self):
-
         source = self._volume_source()
         config = ResearchConfig(
             sentiment="gemini/gemini-2.5-flash",
@@ -556,6 +554,48 @@ class SwarmsIntegrationTests(unittest.TestCase):
         )
         self.assertFalse(complete.call_args.kwargs.get("tools"))
         self.assertEqual(Ledger().summary()[0]["agent"], "Forecaster")
+
+    def test_review_role_uses_its_own_model_without_tools(self):
+        from autohedge.forecast.review import review
+
+        raw = json.dumps(
+            {
+                "items": [
+                    {
+                        "index": 2,
+                        "verdict": "veto",
+                        "reason": "priced_in",
+                        "explanation": "The move already happened",
+                    }
+                ]
+            }
+        )
+        response = self.litellm.ModelResponse(
+            model="gpt-4o",
+            choices=[
+                {
+                    "message": {"role": "assistant", "content": raw},
+                    "finish_reason": "stop",
+                }
+            ],
+            usage={
+                "prompt_tokens": 20,
+                "completion_tokens": 15,
+                "total_tokens": 35,
+            },
+        )
+        provider = SwarmsProvider(
+            ResearchConfig(forecast="gpt-4o-mini", review="gpt-4o")
+        )
+        with patch.object(
+            self.litellm, "completion", return_value=response
+        ) as complete:
+            status, reviews = review("evidence", [2], provider)
+        self.assertEqual(status, "ok")
+        self.assertEqual(reviews[2].verdict, "veto")
+        self.assertEqual(complete.call_args.kwargs["model"], "gpt-4o")
+        self.assertFalse(complete.call_args.kwargs.get("tools"))
+        self.assertEqual(Ledger().summary()[0]["agent"], "Reviewer")
 
     def test_research_tool_imports_exclude_wallet_code(self):
         from autohedge.tools.tools_registry import get_tools

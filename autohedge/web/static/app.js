@@ -18,6 +18,8 @@ const DECISIONS = {
   daily_loss_limit: "Kein Kauf: Tagesverlust erreicht",
   kill_switch: "Kein Kauf: Bot angehalten",
   no_equity: "Kein Kauf: Konto leer",
+  review_veto: "Kein Kauf: Prüfer dagegen",
+  review_failed: "Kein Kauf: Prüfung fehlgeschlagen",
 };
 const EVENTS = {
   listing: "Listing",
@@ -50,6 +52,16 @@ const RESEARCH = {
   hurts: "schadet",
   no_measurable_difference: "kein Unterschied",
 };
+const REASONS = {
+  none: "kein Einwand",
+  old_news: "alte Nachricht",
+  wrong_asset: "falscher Coin",
+  priced_in: "schon eingepreist",
+  weak_source: "unsichere Quelle",
+  contradiction: "widersprüchliche Belege",
+  unsupported: "Begründung nicht belegt",
+  other: "anderer Grund",
+};
 const PARTS = { forecasts: "Prognosen", costs: "Kosten", news: "Nachrichten" };
 
 const number = (value, digits = 0, sign = "auto") =>
@@ -58,8 +70,8 @@ const number = (value, digits = 0, sign = "auto") =>
     maximumFractionDigits: digits,
     signDisplay: sign,
   });
-const usd = (value, digits = 2, sign = "auto") => `${number(value, digits, sign)} $`;
-const percent = (value, digits = 0, sign = "auto") => `${number(value * 100, digits, sign)} %`;
+const usd = (value, digits = 2, sign = "auto") => `${number(value, digits, sign)}\u00a0$`;
+const percent = (value, digits = 0, sign = "auto") => `${number(value * 100, digits, sign)}\u00a0%`;
 const time = (ms) =>
   new Date(ms).toLocaleString("de-DE", {
     day: "2-digit",
@@ -292,6 +304,14 @@ function showVerdict(data) {
     add(`Fehler mit / ohne Recherche (${web.pairs} Ereignisse)`, `${score(web.brier_with)} / ${score(web.brier_without)}`);
     add("Nutzen der Recherche", RESEARCH[web.verdict]);
   }
+  const review = model.review;
+  if (review) {
+    for (const [name, group] of [["Durchgelassene", review.allowed], ["Gestoppte", review.stopped]]) {
+      const mean = group.mean_net_bps;
+      add(`${name} Käufe (${group.trades})`, mean === null ? "–" : percent(mean / 10000, 2, "exceptZero"));
+    }
+    add("Nutzen des Prüfers", RESEARCH[review.verdict]);
+  }
   parts.push(list);
   box.replaceChildren(...parts);
 }
@@ -336,6 +356,11 @@ function details(item) {
   const add = (title, ...content) => cell.append(el("h3", {}, title), ...content);
   add("Begründung der KI", el("p", { class: "text" }, item.thesis));
   add("Was dagegen spräche", el("p", { class: "text" }, item.invalidation));
+  if (item.review) {
+    const verdict =
+      item.review.verdict === "allow" ? "Einverstanden" : `Gestoppt, ${REASONS[item.review.reason] || item.review.reason}`;
+    add("KI-Prüfer", el("p", { class: "text" }, `${verdict}: ${item.review.explanation}`));
+  }
   if (item.news.length) {
     add("Auslösende Nachrichten", el("ul", {}, ...item.news.map((title) => el("li", {}, title))));
   }

@@ -42,7 +42,12 @@ from autohedge.forecast.market import (
     parse_candles,
 )
 from autohedge.forecast.model import Answer, Estimate, estimate, trust
-from autohedge.forecast.report import brier, render, summarize
+from autohedge.forecast.report import (
+    _review,
+    brier,
+    render,
+    summarize,
+)
 from autohedge.forecast.research import Brief
 from autohedge.news import NewsItem, NewsStore
 from autohedge.providers import BudgetError, ResearchError
@@ -152,11 +157,25 @@ class FakeMarket:
 class FakeProvider:
     config = ResearchConfig(forecast="ollama_chat/test")
 
-    def __init__(self, reply):
+    def __init__(self, reply, review=None):
         self.reply = reply
+        self.review = review
         self.prompts = []
+        self.reviewed = []
 
     def analyze(self, prompt, *, role):
+        if role == "review":
+            self.reviewed.append(prompt)
+            data = json.loads(prompt.split("\nInput:\n")[1])
+            if isinstance(self.review, Exception):
+                raise self.review
+            return self.review or json.dumps(
+                {
+                    "items": [
+                        verdict(p["index"]) for p in data["purchases"]
+                    ]
+                }
+            )
         assert role == "forecast"
         self.prompts.append(prompt)
         if isinstance(self.reply, list):
@@ -164,6 +183,15 @@ class FakeProvider:
         if isinstance(self.reply, Exception):
             raise self.reply
         return self.reply
+
+
+def verdict(index=1, verdict="allow", reason="none"):
+    return {
+        "index": index,
+        "verdict": verdict,
+        "reason": reason,
+        "explanation": "Checked",
+    }
 
 
 def reply(*items):
@@ -690,7 +718,7 @@ class CycleTests(unittest.TestCase):
     def test_older_journal_is_extended_and_stays_readable(self):
         self.cycle(FakeMarket(), FakeProvider(reply()))
         with self.journal._connect() as db:
-            for column in ("control", "research"):
+            for column in ("control", "research", "review"):
                 db.execute(
                     f"ALTER TABLE forecasts DROP COLUMN {column}"
                 )
@@ -702,6 +730,118 @@ class CycleTests(unittest.TestCase):
         self.assertIn(
             "control", self.journal.snapshot()["forecasts"][0].keys()
         )
+
+    def test_veto_stops_the_purchase_and_is_scored(self):
+        provider = FakeProvider(
+            reply(),
+            json.dumps({"items": [verdict(1, "veto", "old_news")]}),
+        )
+        market = FakeMarket(
+            price=lambda _, t: 100.0 if t < NOW + 2 * HOUR else 90.0
+        )
+        first = self.cycle(market, provider)
+        (made,) = first["forecasts"]
+        self.assertEqual(
+            (made["decision"], made["paper_usd"]), ("review_veto", 0)
+        )
+        self.assertEqual(made["review"]["reason"], "old_news")
+        self.assertEqual(
+            first["review"], {"status": "ok", "purchases": 1}
+        )
+        data = json.loads(provider.reviewed[0].split("\nInput:\n")[1])
+        (purchase,) = data["purchases"]
+        self.assertEqual(
+            purchase["forecast"]["thesis"], "Specific event"
+        )
+        self.assertEqual(
+            purchase["measurements"]["symbol"], "SOLUSDT"
+        )
+
+        self.cycle(
+            FakeMarket((), market.price), provider, now=NOW + 5 * HOUR
+        )
+        report = summarize(self.journal.snapshot())
+        self.assertEqual(report["paper"]["realized_equity"], 10_000)
+        check = report["models"][0]["review"]
+        self.assertEqual(check["allowed"]["trades"], 0)
+        self.assertAlmostEqual(
+            check["stopped"]["mean_net_bps"], -1090
+        )
+        self.assertEqual(check["verdict"], "insufficient_sample")
+        self.assertIn("1 gestoppt (Netto -1090 bp)", render(report))
+
+    def test_no_usable_review_means_no_purchase(self):
+        for answer in (
+            "not json",
+            json.dumps({"items": [verdict(2)]}),
+            json.dumps({"items": [verdict(1, "maybe")]}),
+            ResearchError("x"),
+            BudgetError("x"),
+        ):
+            with self.subTest(answer=answer):
+                self.journal = Journal(
+                    self.path / f"{len(list(self.path.iterdir()))}.db"
+                )
+                result = self.cycle(
+                    FakeMarket(), FakeProvider(reply(), answer)
+                )
+                self.assertEqual(
+                    result["forecasts"][0]["decision"],
+                    "review_failed",
+                )
+                self.assertEqual(
+                    result["forecasts"][0]["paper_usd"], 0
+                )
+
+    def test_only_purchases_are_reviewed_under_their_event_index(
+        self,
+    ):
+        market = FakeMarket(("SOLUSDT", "ADAUSDT"))
+        provider = FakeProvider(
+            reply(item(1, p_up=0.0, p_down=0.5), item(2)),
+            json.dumps({"items": [verdict(2)]}),
+        )
+        result = self.cycle(market, provider)
+        self.assertEqual(
+            [f["decision"] for f in result["forecasts"]],
+            ["edge_below_minimum", "opened"],
+        )
+        self.assertEqual(len(provider.reviewed), 1)
+
+        # An approval cannot create a purchase and nothing else is asked.
+        self.journal = Journal(self.path / "other.sqlite3")
+        weak = FakeProvider(reply(item(p_up=0.0, p_down=0.5)))
+        self.cycle(FakeMarket(), weak)
+        self.assertEqual(weak.reviewed, [])
+
+    def test_late_change_of_rules_cannot_skip_the_review(self):
+        # STOP is removed between the check of the rules and the decision.
+        stops = iter((True, False))
+        provider = FakeProvider(reply())
+        result = self.cycle(
+            FakeMarket(), provider, halted=lambda: next(stops)
+        )
+        self.assertEqual(provider.reviewed, [])
+        self.assertEqual(
+            result["forecasts"][0]["decision"], "review_failed"
+        )
+
+    def test_reviewer_follows_the_forecast_model(self):
+        env = {
+            "AUTOHEDGE_MODEL": "a",
+            "AUTOHEDGE_MODEL_FORECAST": "b",
+        }
+        self.assertEqual(ResearchConfig.from_env(env).review, "b")
+        env["AUTOHEDGE_MODEL_REVIEW"] = "c"
+        self.assertEqual(ResearchConfig.from_env(env).review, "c")
+
+    def test_review_can_be_switched_off(self):
+        provider = FakeProvider(reply(), ResearchError("x"))
+        result = self.cycle(
+            FakeMarket(), provider, settings=Settings(review=False)
+        )
+        self.assertEqual(provider.reviewed, [])
+        self.assertEqual(result["forecasts"][0]["decision"], "opened")
 
     def test_kill_switch_keeps_forecasting_without_positions(self):
         result = self.cycle(
@@ -838,6 +978,31 @@ class ReportTests(unittest.TestCase):
         ]
         self.assertEqual(
             verdict(reverse)["verdict"], "worse_than_base_rate"
+        )
+
+    def test_review_verdict_compares_both_groups(self):
+        def rows(allowed, stopped, count=30):
+            return [
+                {
+                    "review": "{}",
+                    "notional": 500.0 * (n % 2),
+                    "decision": "opened" if n % 2 else "review_veto",
+                    "move_bps": (allowed if n % 2 else stopped)
+                    + n // 2 % 4,
+                    "cost_bps": 90.0,
+                }
+                for n in range(2 * count)
+            ]
+
+        for data, expected in (
+            (rows(200, -200), "helps"),
+            (rows(-200, 200), "hurts"),
+            (rows(50, 50), "no_measurable_difference"),
+            (rows(200, -200, 29), "insufficient_sample"),
+        ):
+            self.assertEqual(_review(data)["verdict"], expected)
+        self.assertIsNone(
+            _review([{"notional": 1, "decision": "opened"}])
         )
 
     def test_trend_requires_a_complete_history(self):

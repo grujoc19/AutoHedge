@@ -13,6 +13,7 @@ from autohedge.costs import Ledger
 from autohedge.forecast.events import Candidate
 from autohedge.forecast.journal import Journal, RiskLimits
 from autohedge.forecast.model import Answer, Estimate
+from autohedge.forecast.review import Review
 from autohedge.news import NewsStore
 from autohedge.web.server import Server
 from autohedge.web.state import collect
@@ -92,6 +93,27 @@ class WebTests(unittest.TestCase):
         )
         self.assertFalse(data["cycle"]["active"])
 
+    def test_review_is_shown(self):
+        self.record(
+            review_required=True,
+            review=Review(
+                index=1,
+                verdict="veto",
+                reason="priced_in",
+                explanation="Up 30% already",
+            ),
+        )
+        (row,) = self.state()["forecasts"]["items"]
+        self.assertEqual(row["decision"], "review_veto")
+        self.assertEqual(
+            row["review"],
+            {
+                "verdict": "veto",
+                "reason": "priced_in",
+                "explanation": "Up 30% already",
+            },
+        )
+
     def test_activity_failures_and_stop_file(self):
         journal = self.record()
         journal.log_cycle(NOW, "ok", {})
@@ -159,7 +181,7 @@ class WebTests(unittest.TestCase):
     def test_journal_from_before_web_research(self):
         journal = self.record()
         with journal._connect() as db:
-            for column in ("control", "research"):
+            for column in ("control", "research", "review"):
                 db.execute(
                     f"ALTER TABLE forecasts DROP COLUMN {column}"
                 )

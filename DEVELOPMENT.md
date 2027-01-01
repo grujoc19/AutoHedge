@@ -44,7 +44,8 @@ in the process when injecting one. Keep secrets out of Git and prompts.
 
 `AUTOHEDGE_MODEL_<ROLE>` overrides `AUTOHEDGE_MODEL`, which overrides
 built-in defaults. Roles are DIRECTOR, SENTIMENT, QUANT, RISK,
-EXECUTION and FORECAST. Defaults are `gpt-4.1` except SENTIMENT (`gpt-4o-mini`).
+EXECUTION, FORECAST and REVIEW. Defaults are `gpt-4.1` except SENTIMENT
+(`gpt-4o-mini`) and REVIEW, which always follows FORECAST.
 Set the global model for an all-local team and remove cloud overrides.
 Empty IDs are errors. IDs are syntax checked. Availability, credentials
 and tool support depend on the provider. Use a tool-capable director for
@@ -580,6 +581,8 @@ probabilities. Selection, valuation, position size and settlement are code.
    ten open positions, at least 20 bps expected net gain, no new positions
    after losing 3% in a UTC day or while a `STOP` file exists next to the
    journal. Forecasts continue and are scored in every case.
+7. **Review** each purchase the gate would allow, in one further request.
+   See [below](#purchase-review).
 
 Defaults are a 4-hour horizon, 40 bps fee and 5 bps slippage per side.
 Change them with `--horizon-hours`, `--fee-bps` and `--slippage-bps`.
@@ -588,6 +591,25 @@ equity of 10,000 USD is fixed in the journal, `.autohedge/forecast.sqlite3`.
 
 A failed or blocked model call stores its status and no forecast. The next
 cycle continues in `--watch` mode. A rate limit ends the current scan.
+
+### Purchase review
+
+A second request receives the same evidence and the forecaster's thesis. It
+looks for a concrete flaw: old news, a different asset, a move that already
+happened, a weak source, contradictions or unsupported claims.
+
+- **Only a brake:** the reviewer can stop a paper purchase. It cannot start
+  one or change probabilities, sizes or rules.
+- **No review, no purchase:** a failed, unfunded or invalid review is stored
+  as `review_failed`. The forecast itself is kept and scored.
+- **Model:** the forecast model unless `AUTOHEDGE_MODEL_REVIEW` names
+  another. A different model is more likely to notice different mistakes.
+- **Cost:** no request without a purchase. The ledger lists it as `Reviewer`.
+- **Control:** stopped purchases (`review_veto`) are priced like all others.
+  The report compares their net result with the allowed ones and withholds
+  a verdict below 30 settled purchases in each group.
+
+`--no-review` switches it off.
 
 ### Web research
 
