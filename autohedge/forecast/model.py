@@ -17,6 +17,7 @@ from pydantic import (
     model_validator,
 )
 
+from autohedge.config import Role
 from autohedge.forecast.events import Candidate, Features, Outlook
 from autohedge.news.feeds import NewsItem
 from autohedge.providers import BudgetError, SwarmsProvider
@@ -67,7 +68,7 @@ class _Batch(BaseModel):
     )
 
 
-def _article(item: NewsItem) -> dict:
+def describe_article(item: NewsItem) -> dict:
     return {
         "feed": item.feed,
         "published_at": item.published_at.isoformat(),
@@ -77,7 +78,7 @@ def _article(item: NewsItem) -> dict:
     }
 
 
-def _numbers(features: Features) -> dict:
+def describe_features(features: Features) -> dict:
     values = asdict(features)
     values.pop("outlook")
     values.pop("bar_end_ms")
@@ -90,6 +91,15 @@ def _numbers(features: Features) -> dict:
     } | {
         "base_rate_up": round(base.p_up, 3),
         "base_rate_down": round(base.p_down, 3),
+    }
+
+
+def describe_event(index: int, candidate: Candidate) -> dict:
+    return {
+        "index": index,
+        "trigger": candidate.trigger,
+        "measurements": describe_features(candidate.features),
+        "news": [describe_article(item) for item in candidate.news],
     }
 
 
@@ -137,21 +147,16 @@ def build_prompt(
                 "threshold_bps": threshold_bps,
                 "units": "Returns in basis points. Ratios compare the last "
                 "15 minutes with the median of the previous 24 hours.",
-                "market": [_numbers(item) for item in market],
+                "market": [
+                    describe_features(item) for item in market
+                ],
                 "background_news": [
-                    _article(item) for item in background
+                    describe_article(item) for item in background
                 ],
                 "track_record": track_record or {},
                 **({"web_research": research} if research else {}),
                 "events": [
-                    {
-                        "index": index,
-                        "trigger": candidate.trigger,
-                        "measurements": _numbers(candidate.features),
-                        "news": [
-                            _article(item) for item in candidate.news
-                        ],
-                    }
+                    describe_event(index, candidate)
                     for index, candidate in enumerate(candidates, 1)
                 ],
             }
@@ -163,10 +168,28 @@ def request(
     prompt: str, count: int, provider: SwarmsProvider
 ) -> tuple[str, list[Answer]]:
     """Return a status and one answer per candidate, or none at all."""
+    return request_items(
+        prompt,
+        range(1, count + 1),
+        provider,
+        role="forecast",
+        batch=_Batch,
+    )
+
+
+def request_items(
+    prompt: str,
+    indexes: Sequence[int],
+    provider: SwarmsProvider,
+    *,
+    role: Role,
+    batch: type[BaseModel],
+) -> tuple[str, list]:
+    """Return a status and one valid item per index, or none at all."""
     try:
         # Some SDK errors print diagnostics to stdout.
         with redirect_stdout(io.StringIO()):
-            raw = provider.analyze(prompt, role="forecast")
+            raw = provider.analyze(prompt, role=role)
     except BudgetError:
         return "budget_blocked", []
     except Exception:  # noqa: BLE001 - shield SDK errors and provider payloads
@@ -178,13 +201,13 @@ def request(
         r"\s*```(?:json)?\s*(.*?)\s*```\s*", raw, re.DOTALL
     )
     try:
-        answers = _Batch.model_validate_json(
+        answers = batch.model_validate_json(
             fenced[1] if fenced else raw
         ).items
     except ValidationError:
         return "invalid_response", []
     answers.sort(key=lambda answer: answer.index)
-    if [a.index for a in answers] != list(range(1, count + 1)):
+    if [a.index for a in answers] != list(indexes):
         return "invalid_response", []
     return "ok", answers
 

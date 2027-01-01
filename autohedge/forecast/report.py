@@ -9,6 +9,8 @@ from autohedge.forecast.model import trust
 
 # Below this many settled forecasts the report withholds a verdict.
 MIN_SAMPLE = 200
+# Reviews only happen before purchases, which are rare.
+MIN_REVIEWED = 30
 BINS = (0, 0.2, 0.4, 0.6, 0.8, 1.0001)
 
 
@@ -104,6 +106,71 @@ def _strategy(rows, choose: Callable) -> dict:
         if net
         else None,
     }
+
+
+def _attitude(done: Sequence[Mapping]) -> dict | None:
+    """Does the model lean towards rises or falls compared with reality?"""
+    if not done:
+        return None
+    results = [outcome(r["move_bps"], r["cost_bps"]) for r in done]
+    # Positive: prices did better than the model expected.
+    gaps = [
+        result - (r["p_up"] - r["p_down"])
+        for r, result in zip(done, results, strict=True)
+    ]
+    verdict = "insufficient_sample"
+    if len(gaps) >= MIN_SAMPLE:
+        margin = 1.96 * stdev(gaps) / math.sqrt(len(gaps))
+        verdict = (
+            "too_pessimistic"
+            if fmean(gaps) > margin
+            else "too_optimistic"
+            if fmean(gaps) < -margin
+            else "balanced"
+        )
+    return {
+        "expected_up": _round(fmean(r["p_up"] for r in done)),
+        "observed_up": _round(results.count(1) / len(done)),
+        "expected_down": _round(fmean(r["p_down"] for r in done)),
+        "observed_down": _round(results.count(-1) / len(done)),
+        "verdict": verdict,
+    }
+
+
+def _review(done: Sequence[Mapping]) -> dict | None:
+    """Did the purchases that the reviewer stopped really do worse?"""
+    groups = {"allowed": [], "stopped": []}
+    for r in done:
+        # Journals from before the reviewer lack the column.
+        if "review" in r.keys() and r["review"]:  # noqa: SIM118
+            if r["notional"] > 0:
+                groups["allowed"].append(r)
+            elif r["decision"] == "review_veto":
+                groups["stopped"].append(r)
+    if not any(groups.values()):
+        return None
+    verdict = "insufficient_sample"
+    if min(map(len, groups.values())) >= MIN_REVIEWED:
+        allowed, stopped = (
+            [r["move_bps"] - r["cost_bps"] for r in rows]
+            for rows in groups.values()
+        )
+        gain = fmean(allowed) - fmean(stopped)
+        margin = 1.96 * math.sqrt(
+            stdev(allowed) ** 2 / len(allowed)
+            + stdev(stopped) ** 2 / len(stopped)
+        )
+        verdict = (
+            "helps"
+            if gain > margin
+            else "hurts"
+            if gain < -margin
+            else "no_measurable_difference"
+        )
+    return {
+        name: _strategy(rows, lambda r: True)
+        for name, rows in groups.items()
+    } | {"min_sample": MIN_REVIEWED, "verdict": verdict}
 
 
 def _benchmark(rows, side_cost_bps: float) -> dict | None:
@@ -239,7 +306,9 @@ def summarize(snapshot: dict) -> dict:
                     )
                 ),
                 "calibration_up": calibration,
+                "attitude": _attitude(done),
                 "web_research": _research(done),
+                "review": _review(done),
                 "same_events": {
                     "model_trades": _strategy(
                         done, lambda r: r["notional"] > 0
@@ -337,12 +406,44 @@ def render(report: dict) -> str:
             f"  Vertrauen in die KI: {show(m['current_trust'])} (0 bis 1)",
             f"  {'Dieselben Ereignisse':<30}{'Trades':>7}{'Netto bp':>10}{'Gewinner':>10}",
         ]
+        if view := m["attitude"]:
+            stance = {
+                "too_pessimistic": "zu pessimistisch",
+                "too_optimistic": "zu optimistisch",
+                "balanced": "ausgewogen",
+            }.get(view["verdict"], effects["insufficient_sample"])
+            lines.insert(
+                -1,
+                f"  Anstieg erwartet {view['expected_up']:.0%}, "
+                f"eingetreten {view['observed_up']:.0%}. "
+                f"Rückgang erwartet {view['expected_down']:.0%}, "
+                f"eingetreten {view['observed_down']:.0%}. "
+                f"Haltung der KI: {stance}",
+            )
         if web := m["web_research"]:
             lines.insert(
                 -1,
                 f"  Internet-Recherche: Fehler mit {show(web['brier_with'])}, "
                 f"ohne {show(web['brier_without'])} "
                 f"({web['pairs']} Ereignisse), {effects[web['verdict']]}",
+            )
+        if check := m["review"]:
+            effect = {
+                "helps": "erkennt schlechte Käufe",
+                "hurts": "stoppt die besseren Käufe",
+            }.get(check["verdict"], effects[check["verdict"]])
+            lines.insert(
+                -1,
+                "  KI-Prüfer: "
+                + ", ".join(
+                    f"{check[key]['trades']} {name} "
+                    f"(Netto {show(check[key]['mean_net_bps'])} bp)"
+                    for key, name in (
+                        ("allowed", "durchgelassen"),
+                        ("stopped", "gestoppt"),
+                    )
+                )
+                + f", {effect}",
             )
         for key, row in m["same_events"].items():
             rate = row["win_rate"]

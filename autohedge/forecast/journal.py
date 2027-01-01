@@ -10,6 +10,7 @@ from pathlib import Path
 from autohedge.forecast.events import Candidate
 from autohedge.forecast.market import DAY_MS, MINUTE_MS
 from autohedge.forecast.model import Answer, Estimate
+from autohedge.forecast.review import Review
 
 UNPRICED_AFTER_MS = DAY_MS
 
@@ -110,7 +111,7 @@ class Journal:
                 row["name"]
                 for row in db.execute("PRAGMA table_info(forecasts)")
             }
-            for column in ("control", "research"):
+            for column in ("control", "research", "review"):
                 if column not in present:
                     db.execute(
                         f"ALTER TABLE forecasts ADD COLUMN {column} TEXT"
@@ -175,6 +176,24 @@ class Journal:
         ).fetchone()
         return Account(start + row[0], row[2], row[1])
 
+    def preview(
+        self,
+        estimate: Estimate,
+        *,
+        now_ms: int,
+        limits: RiskLimits,
+        halted: bool,
+    ) -> str:
+        """What the fixed rules would decide now. Nothing is stored."""
+        with self._connect() as db:
+            start = db.execute(
+                "SELECT start_equity FROM account"
+            ).fetchone()
+            account = self._account(
+                db, now_ms, start[0] if start else limits.start_equity
+            )
+        return gate(estimate, account, limits, halted=halted)[1]
+
     def record(
         self,
         candidate: Candidate,
@@ -191,11 +210,14 @@ class Journal:
         halted: bool,
         control: Answer | None = None,
         research: dict | None = None,
+        review: Review | None = None,
+        review_required: bool = False,
     ) -> dict | None:
         """Store one forecast and its paper decision in a single transaction.
 
         `control` is the same model's answer without web research. It is only
-        scored and never influences the decision.
+        scored and never influences the decision. A required review can only
+        turn a purchase into no trade. So does a missing one.
         Return None if the pair already has an unsettled forecast.
         """
         # The first full minute after the answer. Earlier prices are unusable.
@@ -221,6 +243,11 @@ class Journal:
                 limits,
                 halted=halted,
             )
+            if review_required and decision == "opened":
+                if review is None:
+                    notional, decision = 0.0, "review_failed"
+                elif review.verdict != "allow":
+                    notional, decision = 0.0, "review_veto"
             values = {
                 "as_of_ms": as_of_ms,
                 "created_ms": created_ms,
@@ -251,6 +278,9 @@ class Journal:
                 else None,
                 "research": json.dumps(research)
                 if research
+                else None,
+                "review": review.model_dump_json()
+                if review
                 else None,
                 "news": json.dumps(
                     [

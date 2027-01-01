@@ -7,9 +7,9 @@ from dataclasses import dataclass
 from typing import Literal, get_args
 
 Specialist = Literal["sentiment", "quant", "risk", "execution"]
-Role = Literal["director", "forecast", Specialist]
+Role = Literal["director", "forecast", "review", Specialist]
 SPECIALISTS = get_args(Specialist)
-MODEL_ROLES = ("director", "forecast", *SPECIALISTS)
+MODEL_ROLES = ("director", "forecast", "review", *SPECIALISTS)
 
 
 @dataclass(frozen=True)
@@ -20,6 +20,8 @@ class ResearchConfig:
     risk: str = "gpt-4.1"
     execution: str = "gpt-4.1"
     forecast: str = "gpt-4.1"
+    # None means the forecast model.
+    review: str | None = None
     enable_exa: bool = False
     cache_ttl_seconds: int = 0
 
@@ -33,6 +35,8 @@ class ResearchConfig:
             )
         if not isinstance(self.enable_exa, bool):
             raise TypeError("enable_exa must be a boolean")
+        if self.review is None:
+            object.__setattr__(self, "review", self.forecast)
         for role in MODEL_ROLES:
             model = getattr(self, role)
             # LiteLLM model IDs, including provider/model and Ollama tags.
@@ -56,7 +60,9 @@ class ResearchConfig:
         default = env.get("AUTOHEDGE_MODEL")
         for role in MODEL_ROLES:
             key = f"AUTOHEDGE_MODEL_{role.upper()}"
-            model = env.get(key, default)
+            model = env.get(
+                key, None if role == "review" else default
+            )
             if model is not None:
                 models[role] = model.strip()
         ttl = env.get("AUTOHEDGE_CACHE_TTL_SECONDS", "0").strip()

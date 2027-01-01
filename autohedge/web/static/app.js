@@ -18,6 +18,8 @@ const DECISIONS = {
   daily_loss_limit: "Kein Kauf: Tagesverlust erreicht",
   kill_switch: "Kein Kauf: Bot angehalten",
   no_equity: "Kein Kauf: Konto leer",
+  review_veto: "Kein Kauf: Prüfer dagegen",
+  review_failed: "Kein Kauf: Prüfung fehlgeschlagen",
 };
 const EVENTS = {
   listing: "Listing",
@@ -50,6 +52,22 @@ const RESEARCH = {
   hurts: "schadet",
   no_measurable_difference: "kein Unterschied",
 };
+const ATTITUDES = {
+  insufficient_sample: "noch offen",
+  too_pessimistic: "zu pessimistisch",
+  too_optimistic: "zu optimistisch",
+  balanced: "ausgewogen",
+};
+const REASONS = {
+  none: "kein Einwand",
+  old_news: "alte Nachricht",
+  wrong_asset: "falscher Coin",
+  priced_in: "schon eingepreist",
+  weak_source: "unsichere Quelle",
+  contradiction: "widersprüchliche Belege",
+  unsupported: "Begründung nicht belegt",
+  other: "anderer Grund",
+};
 const PARTS = { forecasts: "Prognosen", costs: "Kosten", news: "Nachrichten" };
 
 const number = (value, digits = 0, sign = "auto") =>
@@ -58,8 +76,8 @@ const number = (value, digits = 0, sign = "auto") =>
     maximumFractionDigits: digits,
     signDisplay: sign,
   });
-const usd = (value, digits = 2, sign = "auto") => `${number(value, digits, sign)} $`;
-const percent = (value, digits = 0, sign = "auto") => `${number(value * 100, digits, sign)} %`;
+const usd = (value, digits = 2, sign = "auto") => `${number(value, digits, sign)}\u00a0$`;
+const percent = (value, digits = 0, sign = "auto") => `${number(value * 100, digits, sign)}\u00a0%`;
 const time = (ms) =>
   new Date(ms).toLocaleString("de-DE", {
     day: "2-digit",
@@ -282,6 +300,12 @@ function showVerdict(data) {
   add("Fehler der KI (kleiner ist besser)", score(model.brier.model));
   add("Fehler der Statistik", score(model.brier.base_rate));
   add("Vertrauen in die KI", percent(model.current_trust));
+  const view = model.attitude;
+  if (view) {
+    add("Anstieg erwartet / eingetreten", `${percent(view.expected_up)} / ${percent(view.observed_up)}`);
+    add("Rückgang erwartet / eingetreten", `${percent(view.expected_down)} / ${percent(view.observed_down)}`);
+    add("Haltung der KI", ATTITUDES[view.verdict]);
+  }
   const trades = model.same_events.model_trades;
   add("Gewinn je KI-Trade", trades.mean_net_bps === null ? "–" : percent(trades.mean_net_bps / 10000, 2, "exceptZero"));
   const every = model.same_events.buy_every_event;
@@ -291,6 +315,14 @@ function showVerdict(data) {
     // Both numbers come from the same events.
     add(`Fehler mit / ohne Recherche (${web.pairs} Ereignisse)`, `${score(web.brier_with)} / ${score(web.brier_without)}`);
     add("Nutzen der Recherche", RESEARCH[web.verdict]);
+  }
+  const review = model.review;
+  if (review) {
+    for (const [name, group] of [["Durchgelassene", review.allowed], ["Gestoppte", review.stopped]]) {
+      const mean = group.mean_net_bps;
+      add(`${name} Käufe (${group.trades})`, mean === null ? "–" : percent(mean / 10000, 2, "exceptZero"));
+    }
+    add("Nutzen des Prüfers", RESEARCH[review.verdict]);
   }
   parts.push(list);
   box.replaceChildren(...parts);
@@ -336,6 +368,11 @@ function details(item) {
   const add = (title, ...content) => cell.append(el("h3", {}, title), ...content);
   add("Begründung der KI", el("p", { class: "text" }, item.thesis));
   add("Was dagegen spräche", el("p", { class: "text" }, item.invalidation));
+  if (item.review) {
+    const verdict =
+      item.review.verdict === "allow" ? "Einverstanden" : `Gestoppt, ${REASONS[item.review.reason] || item.review.reason}`;
+    add("KI-Prüfer", el("p", { class: "text" }, `${verdict}: ${item.review.explanation}`));
+  }
   if (item.news.length) {
     add("Auslösende Nachrichten", el("ul", {}, ...item.news.map((title) => el("li", {}, title))));
   }
@@ -346,8 +383,8 @@ function details(item) {
     }
   }
   const facts = [
-    `Üblich wären ${percent(item.base_up)} Anstieg und ${percent(item.base_down)} Rückgang.`,
-    `Erwarteter Gewinn nach Kosten: ${percent(item.net_bps / 10000, 2, "exceptZero")}.`,
+    `Übliche Chance: ${percent(item.base_up)} Anstieg, ${percent(item.base_down)} Rückgang.`,
+    `Erwarteter Gewinn nach Kosten: ${percent(item.net_bps / 10000, 2, "exceptZero")}. Für einen Kauf nötig: mindestens ${percent(state.forecasts.min_net_bps / 10000, 2, "exceptZero")}.`,
   ];
   if (item.without_research) {
     facts.push(`Ohne Recherche: ${percent(item.without_research.p_up)} steigt, ${percent(item.without_research.p_down)} fällt.`);

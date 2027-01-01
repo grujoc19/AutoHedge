@@ -46,9 +46,10 @@ def _net_usd(row: Mapping) -> float | None:
 
 def _forecast(row: Mapping) -> dict:
     answer = json.loads(row["answer"])
-    # Journals from before web research lack these columns.
+    # Older journals lack these columns.
     research = json.loads(row.get("research") or "null")
     control = json.loads(row.get("control") or "null")
+    review = json.loads(row.get("review") or "null")
     return {
         key: row[key]
         for key in (
@@ -95,6 +96,12 @@ def _forecast(row: Mapping) -> dict:
             "p_down": control["p_down"],
         }
         if control
+        else None,
+        "review": {
+            key: review[key]
+            for key in ("verdict", "reason", "explanation")
+        }
+        if review
         else None,
     }
 
@@ -162,6 +169,7 @@ def _forecasts(path: Path, now_ms: int) -> dict | None:
         "equity": _equity(rows, snapshot["start_equity"]),
         "total": len(rows),
         "max_open": RiskLimits().max_open,
+        "min_net_bps": RiskLimits().min_net_bps,
         "items": [_forecast(r) for r in newest[:MAX_FORECASTS]],
         "searches_today": journal.searches_today(now_ms),
     }
