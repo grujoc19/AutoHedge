@@ -119,6 +119,12 @@ the web for the cause of each event. The report then shows whether the
 research improved the forecasts. Searches cost about one US cent each and
 stop at 25 per day by default.
 
+The model also reads each new article once to find coins it affects without
+naming them. Add `--social` to use posts from a short list of verified
+project accounts on Bluesky as extra evidence. Posts alone never lead to a
+forecast. Texts with hidden or suspicious instructions are withheld from
+every model, see [foreign texts](DEVELOPMENT.md#foreign-texts).
+
 Add `--exchange-news` to read official OKX listing and delisting
 announcements as well. Read the
 [conditions](DEVELOPMENT.md#exchange-announcements) first.

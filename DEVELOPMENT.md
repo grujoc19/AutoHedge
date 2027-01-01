@@ -44,8 +44,8 @@ in the process when injecting one. Keep secrets out of Git and prompts.
 
 `AUTOHEDGE_MODEL_<ROLE>` overrides `AUTOHEDGE_MODEL`, which overrides
 built-in defaults. Roles are DIRECTOR, SENTIMENT, QUANT, RISK,
-EXECUTION, FORECAST and REVIEW. Defaults are `gpt-4.1` except SENTIMENT
-(`gpt-4o-mini`) and REVIEW, which always follows FORECAST.
+EXECUTION, FORECAST, REVIEW and DISCOVERY. Defaults are `gpt-4.1` except
+SENTIMENT (`gpt-4o-mini`). REVIEW and DISCOVERY always follow FORECAST.
 Set the global model for an all-local team and remove cloud overrides.
 Empty IDs are errors. IDs are syntax checked. Availability, credentials
 and tool support depend on the provider. Use a tool-capable director for
@@ -592,6 +592,70 @@ equity of 10,000 USD is fixed in the journal, `.autohedge/forecast.sqlite3`.
 A failed or blocked model call stores its status and no forecast. The next
 cycle continues in `--watch` mode. A rate limit ends the current scan.
 
+### Discovery
+
+Code only recognizes assets that an article names. Before the selection, one
+request per cycle therefore reads up to 15 new articles and returns assets
+they affect indirectly, such as partners or tokens of the same ecosystem.
+
+- **Output:** article numbers, tickers of watched pairs and one of six fixed
+  categories. Unknown tickers are dropped. At most three assets per cycle
+  become events with the trigger `linked`.
+- **Effect:** a link only starts a normal forecast. The same rules and the
+  review decide about a purchase.
+- **Once per article:** a failed request is repeated while the article is
+  less than an hour old. No request is made without new articles.
+- **Control:** the report scores `linked` forecasts separately.
+
+`--no-discovery` switches it off. `AUTOHEDGE_MODEL_DISCOVERY` selects another
+model.
+
+### Social media
+
+`--social` reads the public Bluesky API without an account. Bluesky's
+`robots.txt` allows this. Most platforms were ruled out: X charges 0.005 USD
+per post read and Reddit requires an approved application.
+
+- **Fixed accounts:** `SOCIAL` in `autohedge/news/feeds.py` pins each account
+  to its permanent ID and its own web domain. Posts are rejected once the
+  domain no longer confirms the account. There is no search or hashtag.
+- **Own words only:** reposts, replies, quoted texts and posts with
+  moderation labels are ignored, including the author's request not to show
+  them without a login.
+- **Evidence only:** a post never selects an asset and is not read by the
+  discovery step. It is added when independent news or the market already
+  selected the asset. A project can only speak about its own asset.
+- **Low coverage:** on 2027-01-01 only 18 of 83 checked project domains had
+  an account and few of them still posted. Expect little effect.
+
+A verified account can still be taken over or advertise. That is why posts
+need independent confirmation. Before adding an account, check the domain on
+the project's website and take the ID from `app.bsky.actor.getProfile`.
+
+### Foreign texts
+
+Headlines, posts and web pages can contain instructions for a model. No
+filter detects every attack, so prompt injection cannot be ruled out. The
+design limits what a successful attack can achieve.
+
+1. **No powers:** models have no tools for orders, wallets, files or
+   settings. Only the web research can search. Answers must match a fixed
+   format and invalid ones are discarded.
+2. **Fixed limits:** a deceived model can at most cause a paper purchase of 5%
+   that passes the gate and the review. Position count and daily loss are
+   limited by code.
+3. **Withholding:** `autohedge/forecast/guard.py` drops articles that address
+   a model, use names from the answer formats, hide text in invisible
+   characters or mix alphabets within a word. They are listed in the cycle
+   and on the web page. Web research with such text is discarded.
+4. **Cleaning:** remaining texts lose invisible and direction-changing
+   characters and are shortened.
+5. **No chain:** discovery passes on no free text. If a forecast repeats
+   instructions, it is neither reviewed nor bought and its text does not
+   return in later prompts.
+
+None of 822 stored articles and posts was withheld by mistake.
+
 ### Purchase review
 
 A second request receives the same evidence and the forecaster's thesis. It
@@ -616,7 +680,7 @@ happened, a weak source, contradictions or unsupported claims.
 `--research` adds one request before the forecast. The model searches the
 web for the cause of each event and writes a short brief. The next request
 sees the brief as untrusted data. Neither request can reach orders, wallets
-or risk rules.
+or risk rules. A brief with suspicious instructions is discarded.
 
 - **Models:** Claude, GPT and Gemini through the provider's own search. The
   forecast model is used unless `AUTOHEDGE_MODEL_RESEARCH` names another,

@@ -68,6 +68,20 @@ const REASONS = {
   unsupported: "Begründung nicht belegt",
   other: "anderer Grund",
 };
+const TRIGGERS = {
+  news: "Nachricht nennt den Coin",
+  linked: "von der KI in einer Nachricht entdeckt",
+  social: "offizieller Beitrag auf Bluesky",
+  market: "auffällige Kursbewegung",
+};
+const RELATIONS = {
+  ecosystem: "gleiches Ökosystem",
+  partner: "Partner",
+  competitor: "Konkurrent",
+  sector: "gleiche Branche",
+  regulation: "Regulierung",
+  technology: "gleiche Technik",
+};
 const PARTS = { forecasts: "Prognosen", costs: "Kosten", news: "Nachrichten" };
 
 const number = (value, digits = 0, sign = "auto") =>
@@ -316,6 +330,10 @@ function showVerdict(data) {
     add(`Fehler mit / ohne Recherche (${web.pairs} Ereignisse)`, `${score(web.brier_with)} / ${score(web.brier_without)}`);
     add("Nutzen der Recherche", RESEARCH[web.verdict]);
   }
+  const found = model.discovered;
+  if (found) {
+    add(`Fehler bei entdeckten Coins (${found.settled}), KI / Statistik`, `${score(found.brier_model)} / ${score(found.brier_base_rate)}`);
+  }
   const review = model.review;
   if (review) {
     for (const [name, group] of [["Durchgelassene", review.allowed], ["Gestoppte", review.stopped]]) {
@@ -366,6 +384,9 @@ function odds(item) {
 function details(item) {
   const cell = el("td", { colspan: "7" });
   const add = (title, ...content) => cell.append(el("h3", {}, title), ...content);
+  const causes = item.trigger.split("+").map((name) => TRIGGERS[name] || name);
+  if (item.relation) causes.push(`Verbindung: ${RELATIONS[item.relation] || item.relation}`);
+  add("Auslöser", el("p", {}, causes.join(", ")));
   add("Begründung der KI", el("p", { class: "text" }, item.thesis));
   add("Was dagegen spräche", el("p", { class: "text" }, item.invalidation));
   if (item.review) {
@@ -374,7 +395,7 @@ function details(item) {
     add("KI-Prüfer", el("p", { class: "text" }, `${verdict}: ${item.review.explanation}`));
   }
   if (item.news.length) {
-    add("Auslösende Nachrichten", el("ul", {}, ...item.news.map((title) => el("li", {}, title))));
+    add("Nachrichten", el("ul", {}, ...item.news.map((title) => el("li", {}, title))));
   }
   if (item.research) {
     add("Internet-Recherche", el("p", { class: "text" }, item.research.text));
@@ -444,6 +465,9 @@ function showForecasts(data) {
 
 function showNews() {
   const news = state.news;
+  const withheld = (state.forecasts && state.forecasts.withheld_news) || [];
+  $("withheld").hidden = !withheld.length;
+  $("withheld").textContent = `Verdächtige Texte, die keine KI zu lesen bekam (24 Stunden): ${withheld.join(" | ")}`;
   $("news-card").hidden = !news || !news.length;
   if (!news) return;
   $("news").replaceChildren(

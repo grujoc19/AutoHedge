@@ -2,7 +2,7 @@
 
 import json
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -102,6 +102,9 @@ class Journal:
                     btc REAL NOT NULL, eth REAL NOT NULL,
                     btc_trend REAL NOT NULL, eth_trend REAL NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS screened (
+                    source_id TEXT PRIMARY KEY, as_of_ms INTEGER NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS account (
                     id INTEGER PRIMARY KEY CHECK (id = 1), start_equity REAL NOT NULL
                 );
@@ -111,7 +114,12 @@ class Journal:
                 row["name"]
                 for row in db.execute("PRAGMA table_info(forecasts)")
             }
-            for column in ("control", "research", "review"):
+            for column in (
+                "control",
+                "research",
+                "review",
+                "relation",
+            ):
                 if column not in present:
                     db.execute(
                         f"ALTER TABLE forecasts ADD COLUMN {column} TEXT"
@@ -253,6 +261,7 @@ class Journal:
                 "created_ms": created_ms,
                 "symbol": candidate.features.symbol,
                 "trigger": candidate.trigger,
+                "relation": candidate.relation,
                 "model": model,
                 "horizon_ms": horizon_ms,
                 "cost_bps": cost_bps,
@@ -351,6 +360,26 @@ class Journal:
                     }
                 )
         return results
+
+    def unscreened(self, source_ids: Sequence[str]) -> set[str]:
+        """Articles that the discovery step has not read yet."""
+        with self._connect() as db:
+            return {
+                source_id
+                for source_id in source_ids
+                if db.execute(
+                    "SELECT 1 FROM screened WHERE source_id=?",
+                    (source_id,),
+                ).fetchone()
+                is None
+            }
+
+    def mark_screened(self, source_ids: Sequence[str], now_ms: int):
+        with self._connect() as db:
+            db.executemany(
+                "INSERT INTO screened VALUES(?,?) ON CONFLICT DO NOTHING",
+                [(source_id, now_ms) for source_id in source_ids],
+            )
 
     def log_cycle(self, as_of_ms: int, status: str, detail: dict):
         with self._connect() as db:

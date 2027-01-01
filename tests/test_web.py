@@ -181,7 +181,12 @@ class WebTests(unittest.TestCase):
     def test_journal_from_before_web_research(self):
         journal = self.record()
         with journal._connect() as db:
-            for column in ("control", "research", "review"):
+            for column in (
+                "control",
+                "research",
+                "review",
+                "relation",
+            ):
                 db.execute(
                     f"ALTER TABLE forecasts DROP COLUMN {column}"
                 )

@@ -80,6 +80,7 @@ def _forecast(row: Mapping) -> dict:
         "priced_in": answer["priced_in"],
         "thesis": answer["thesis"],
         "invalidation": answer["invalidation"],
+        "relation": row.get("relation"),
         "news": [item["title"] for item in json.loads(row["news"])],
         "research": {
             "text": research["text"],
@@ -156,6 +157,21 @@ def _last_cycle(journal: Journal, now_ms: int) -> dict:
     }
 
 
+def _withheld(journal: Journal, now_ms: int) -> list[str]:
+    """Titles of news that no model got to read, without repetition."""
+    with journal._connect() as db:
+        rows = db.execute(
+            "SELECT detail FROM cycles WHERE as_of_ms>=? ORDER BY id",
+            (now_ms - DAY_MS,),
+        ).fetchall()
+    titles = {
+        title: None
+        for row in rows
+        for title in json.loads(row[0]).get("withheld_news", ())
+    }
+    return list(titles)
+
+
 def _forecasts(path: Path, now_ms: int) -> dict | None:
     if not path.is_file():
         return None
@@ -171,6 +187,7 @@ def _forecasts(path: Path, now_ms: int) -> dict | None:
         "max_open": RiskLimits().max_open,
         "min_net_bps": RiskLimits().min_net_bps,
         "items": [_forecast(r) for r in newest[:MAX_FORECASTS]],
+        "withheld_news": _withheld(journal, now_ms),
         "searches_today": journal.searches_today(now_ms),
     }
 

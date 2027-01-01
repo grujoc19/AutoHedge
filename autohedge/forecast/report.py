@@ -137,6 +137,29 @@ def _attitude(done: Sequence[Mapping]) -> dict | None:
     }
 
 
+def _discovered(done: Sequence[Mapping]) -> dict | None:
+    """Scores for assets that the model found in news not naming them."""
+    rows = [
+        (r, outcome(r["move_bps"], r["cost_bps"]))
+        for r in done
+        if r["trigger"].startswith("linked")
+    ]
+    if not rows:
+        return None
+    return {
+        "settled": len(rows),
+        "brier_model": _round(
+            fmean(brier(r["p_up"], r["p_down"], x) for r, x in rows)
+        ),
+        "brier_base_rate": _round(
+            fmean(
+                brier(r["base_up"], r["base_down"], x)
+                for r, x in rows
+            )
+        ),
+    }
+
+
 def _review(done: Sequence[Mapping]) -> dict | None:
     """Did the purchases that the reviewer stopped really do worse?"""
     groups = {"allowed": [], "stopped": []}
@@ -309,6 +332,7 @@ def summarize(snapshot: dict) -> dict:
                 "attitude": _attitude(done),
                 "web_research": _research(done),
                 "review": _review(done),
+                "discovered": _discovered(done),
                 "same_events": {
                     "model_trades": _strategy(
                         done, lambda r: r["notional"] > 0
@@ -426,6 +450,13 @@ def render(report: dict) -> str:
                 f"  Internet-Recherche: Fehler mit {show(web['brier_with'])}, "
                 f"ohne {show(web['brier_without'])} "
                 f"({web['pairs']} Ereignisse), {effects[web['verdict']]}",
+            )
+        if found := m["discovered"]:
+            lines.insert(
+                -1,
+                f"  Entdeckte Coins: {found['settled']} abgerechnet, "
+                f"Fehler KI {show(found['brier_model'])}, "
+                f"Häufigkeiten {show(found['brier_base_rate'])}",
             )
         if check := m["review"]:
             effect = {

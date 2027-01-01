@@ -29,6 +29,7 @@ AGENT_NAMES = {
     "quant": "Quant-Analyst",
     "forecast": "Forecaster",
     "review": "Reviewer",
+    "discovery": "Discoverer",
 }
 
 
