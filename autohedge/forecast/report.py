@@ -108,6 +108,35 @@ def _strategy(rows, choose: Callable) -> dict:
     }
 
 
+def _attitude(done: Sequence[Mapping]) -> dict | None:
+    """Does the model lean towards rises or falls compared with reality?"""
+    if not done:
+        return None
+    results = [outcome(r["move_bps"], r["cost_bps"]) for r in done]
+    # Positive: prices did better than the model expected.
+    gaps = [
+        result - (r["p_up"] - r["p_down"])
+        for r, result in zip(done, results, strict=True)
+    ]
+    verdict = "insufficient_sample"
+    if len(gaps) >= MIN_SAMPLE:
+        margin = 1.96 * stdev(gaps) / math.sqrt(len(gaps))
+        verdict = (
+            "too_pessimistic"
+            if fmean(gaps) > margin
+            else "too_optimistic"
+            if fmean(gaps) < -margin
+            else "balanced"
+        )
+    return {
+        "expected_up": _round(fmean(r["p_up"] for r in done)),
+        "observed_up": _round(results.count(1) / len(done)),
+        "expected_down": _round(fmean(r["p_down"] for r in done)),
+        "observed_down": _round(results.count(-1) / len(done)),
+        "verdict": verdict,
+    }
+
+
 def _review(done: Sequence[Mapping]) -> dict | None:
     """Did the purchases that the reviewer stopped really do worse?"""
     groups = {"allowed": [], "stopped": []}
@@ -277,6 +306,7 @@ def summarize(snapshot: dict) -> dict:
                     )
                 ),
                 "calibration_up": calibration,
+                "attitude": _attitude(done),
                 "web_research": _research(done),
                 "review": _review(done),
                 "same_events": {
@@ -376,6 +406,20 @@ def render(report: dict) -> str:
             f"  Vertrauen in die KI: {show(m['current_trust'])} (0 bis 1)",
             f"  {'Dieselben Ereignisse':<30}{'Trades':>7}{'Netto bp':>10}{'Gewinner':>10}",
         ]
+        if view := m["attitude"]:
+            stance = {
+                "too_pessimistic": "zu pessimistisch",
+                "too_optimistic": "zu optimistisch",
+                "balanced": "ausgewogen",
+            }.get(view["verdict"], effects["insufficient_sample"])
+            lines.insert(
+                -1,
+                f"  Anstieg erwartet {view['expected_up']:.0%}, "
+                f"eingetreten {view['observed_up']:.0%}. "
+                f"Rückgang erwartet {view['expected_down']:.0%}, "
+                f"eingetreten {view['observed_down']:.0%}. "
+                f"Haltung der KI: {stance}",
+            )
         if web := m["web_research"]:
             lines.insert(
                 -1,

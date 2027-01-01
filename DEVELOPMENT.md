@@ -643,7 +643,9 @@ the damage and the control reveals whether research helps.
 
 `--report` works offline. The Brier score measures squared forecast error,
 lower is better. The comparison with `base_rate` shows whether the model
-knows anything beyond past frequencies. `same_events` compares its trades
+knows anything beyond past frequencies. `attitude` compares the expected
+with the observed share of rises and falls. It shows whether the model is
+too pessimistic or too optimistic. `same_events` compares its trades
 with buying every event and with a momentum rule. The benchmark follows
 BTC and ETH, held or filtered by four moving averages, from the first day.
 No verdict is given below 200 settled forecasts. Events cluster in time, so

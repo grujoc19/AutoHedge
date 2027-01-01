@@ -169,6 +169,7 @@ def _forecasts(path: Path, now_ms: int) -> dict | None:
         "equity": _equity(rows, snapshot["start_equity"]),
         "total": len(rows),
         "max_open": RiskLimits().max_open,
+        "min_net_bps": RiskLimits().min_net_bps,
         "items": [_forecast(r) for r in newest[:MAX_FORECASTS]],
         "searches_today": journal.searches_today(now_ms),
     }

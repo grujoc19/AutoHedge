@@ -43,6 +43,7 @@ from autohedge.forecast.market import (
 )
 from autohedge.forecast.model import Answer, Estimate, estimate, trust
 from autohedge.forecast.report import (
+    _attitude,
     _review,
     brier,
     render,
@@ -979,6 +980,36 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(
             verdict(reverse)["verdict"], "worse_than_base_rate"
         )
+
+    def test_attitude_compares_expected_with_observed_moves(self):
+        def rows(p_up, p_down, count=200):
+            # Prices rise in half of all cases and fall in a quarter.
+            return [
+                {
+                    "p_up": p_up,
+                    "p_down": p_down,
+                    "move_bps": (200, 200, -200, 0)[n % 4],
+                    "cost_bps": 90.0,
+                }
+                for n in range(count)
+            ]
+
+        for data, expected in (
+            (rows(0.2, 0.5), "too_pessimistic"),
+            (rows(0.9, 0.0), "too_optimistic"),
+            (rows(0.5, 0.25), "balanced"),
+            (rows(0.2, 0.5, 196), "insufficient_sample"),
+        ):
+            self.assertEqual(_attitude(data)["verdict"], expected)
+        view = _attitude(rows(0.2, 0.5))
+        self.assertEqual(
+            (view["expected_up"], view["observed_up"]), (0.2, 0.5)
+        )
+        self.assertEqual(
+            (view["expected_down"], view["observed_down"]),
+            (0.5, 0.25),
+        )
+        self.assertIsNone(_attitude([]))
 
     def test_review_verdict_compares_both_groups(self):
         def rows(allowed, stopped, count=30):

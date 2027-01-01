@@ -52,6 +52,12 @@ const RESEARCH = {
   hurts: "schadet",
   no_measurable_difference: "kein Unterschied",
 };
+const ATTITUDES = {
+  insufficient_sample: "noch offen",
+  too_pessimistic: "zu pessimistisch",
+  too_optimistic: "zu optimistisch",
+  balanced: "ausgewogen",
+};
 const REASONS = {
   none: "kein Einwand",
   old_news: "alte Nachricht",
@@ -294,6 +300,12 @@ function showVerdict(data) {
   add("Fehler der KI (kleiner ist besser)", score(model.brier.model));
   add("Fehler der Statistik", score(model.brier.base_rate));
   add("Vertrauen in die KI", percent(model.current_trust));
+  const view = model.attitude;
+  if (view) {
+    add("Anstieg erwartet / eingetreten", `${percent(view.expected_up)} / ${percent(view.observed_up)}`);
+    add("Rückgang erwartet / eingetreten", `${percent(view.expected_down)} / ${percent(view.observed_down)}`);
+    add("Haltung der KI", ATTITUDES[view.verdict]);
+  }
   const trades = model.same_events.model_trades;
   add("Gewinn je KI-Trade", trades.mean_net_bps === null ? "–" : percent(trades.mean_net_bps / 10000, 2, "exceptZero"));
   const every = model.same_events.buy_every_event;
@@ -371,8 +383,8 @@ function details(item) {
     }
   }
   const facts = [
-    `Üblich wären ${percent(item.base_up)} Anstieg und ${percent(item.base_down)} Rückgang.`,
-    `Erwarteter Gewinn nach Kosten: ${percent(item.net_bps / 10000, 2, "exceptZero")}.`,
+    `Übliche Chance: ${percent(item.base_up)} Anstieg, ${percent(item.base_down)} Rückgang.`,
+    `Erwarteter Gewinn nach Kosten: ${percent(item.net_bps / 10000, 2, "exceptZero")}. Für einen Kauf nötig: mindestens ${percent(state.forecasts.min_net_bps / 10000, 2, "exceptZero")}.`,
   ];
   if (item.without_research) {
     facts.push(`Ohne Recherche: ${percent(item.without_research.p_up)} steigt, ${percent(item.without_research.p_down)} fällt.`);
