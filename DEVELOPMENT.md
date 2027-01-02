@@ -260,7 +260,8 @@ four hours and relative to BTC, before costs:
 | Delistings | 16 | -82 bps | -107 bps |
 
 Buying every listing would not cover 90 bps of costs. Delistings fell, but
-the paper account cannot sell short. The sample is small and omits coins
+[shorts](#shorts) need a listed contract, which such coins often lack. The
+sample is small and omits coins
 that Binance has removed.
 
 ### Collection behavior
@@ -577,12 +578,12 @@ probabilities. Selection, valuation, position size and settlement are code.
 5. **Value** them with the asset's own historical move sizes, minus costs
    and minus any recent upward drift. A model that repeats base rates
    therefore never trades.
-6. **Gate** the paper position. Long only, 5% of realized equity, at most
+6. **Gate** the paper position. Long only unless `--shorts` is set, 5% of realized equity, at most
    ten open positions, at least 20 bps expected net gain, no new positions
    after losing 3% in a UTC day or while a `STOP` file exists next to the
    journal. Forecasts continue and are scored in every case.
-7. **Review** each purchase the gate would allow, in one further request.
-   See [below](#purchase-review).
+7. **Review** each trade the gate would allow, in one further request.
+   See [below](#trade-review).
 
 Defaults are a 4-hour horizon, 40 bps fee and 5 bps slippage per side.
 Change them with `--horizon-hours`, `--fee-bps` and `--slippage-bps`.
@@ -641,7 +642,7 @@ design limits what a successful attack can achieve.
 1. **No powers:** models have no tools for orders, wallets, files or
    settings. Only the web research can search. Answers must match a fixed
    format and invalid ones are discarded.
-2. **Fixed limits:** a deceived model can at most cause a paper purchase of 5%
+2. **Fixed limits:** a deceived model can at most cause a paper trade of 5%
    that passes the gate and the review. Position count and daily loss are
    limited by code.
 3. **Withholding:** `autohedge/forecast/guard.py` drops articles that address
@@ -656,22 +657,84 @@ design limits what a successful attack can achieve.
 
 None of 822 stored articles and posts was withheld by mistake.
 
-### Purchase review
+### Shorts
+
+`--shorts` lets the paper account profit from falling prices. The forecast
+already contains `p_down`, so no further model request is needed.
+
+- **Contract:** OKX X-Perps, cash-settled futures with funding and a
+  five-year expiry. Code reads only public OKX data. A contract needs
+  250,000 USD daily volume, a spread of at most 10 bps (twice the assumed
+  slippage) and a price within 3% of Binance Spot. Otherwise the decision
+  is `no_contract`. On 2027-01-02 this left 24 of the 40 most traded pairs.
+- **Choice:** both sides are valued with the same probabilities and the
+  better one goes to the gate. Recent downward drift is deducted from a
+  short, just as upward drift is from a purchase.
+- **Costs:** 10 bps fee (`--short-fee-bps`) and 5 bps slippage per side.
+  Funding the short is expected to pay is deducted before the decision,
+  expected income is ignored. Settlement uses the actual payments.
+- **No leverage:** the margin equals the position. Size, position count,
+  daily loss limit, `STOP` file and review apply as for purchases.
+- **Stop-loss:** 5% above the entry, checked against every minute of the
+  contract's mark price. The exit is the worst of stop, open and close of
+  that minute, because a stop guarantees no price. The result is booked at
+  the end of the horizon, so the daily loss limit reacts only then.
+- **Scoring:** the Binance price still scores every forecast. The report
+  lists purchases and shorts separately, next to shorting every event. That
+  figure ignores funding and stops. It shows how much a falling market
+  alone would have earned.
+- **Outage:** a short stays open until OKX data is available again. It
+  becomes `unpriced` if the contract is gone or data is missing for a day.
+
+In a check over 24 hours the contracts for BTC and ENA moved within 0.03
+percentage points of Binance Spot.
+
+#### Perpetual futures in Austria
+
+Checked on 2027-01-02, neither legal nor tax advice. Only relevant for live
+trading, which does not exist here.
+
+- **Access:** Austrian retail clients need a provider licensed under MiFID
+  II. OKX Europe (Malta) offers [X-Perps][x-perps] to retail clients in the
+  EEA. Kraken offers [perpetual futures][kraken] through its Cypriot
+  company. Both require an appropriateness test. Neither page names Austria
+  separately.
+- **Leverage:** the Austrian regulator requires [50% margin][fma] for
+  contracts for difference on virtual currencies, a leverage of 2:1. ESMA
+  considers perpetual futures [likely to be in scope][esma]. Providers
+  still advertise 10:1. Without leverage the question does not arise.
+- **Tax:** the special rate of 27.5% does [not apply][estg27a] to
+  unsecuritized derivatives unless an Austrian institution voluntarily
+  withholds the tax. Foreign providers' profits therefore fall under the
+  progressive income tax. Losses cannot be [offset][estg27] against income
+  taxed at the special rate, such as spot crypto gains.
+- **Automation:** OKX documents a separate [API address][okx-api] for the
+  EEA with a demo mode. Nothing here uses it.
+
+[x-perps]: https://www.okx.com/en-eu/learn/okx-x-perps-mifid-regulated-crypto-futures-derivatives-europe
+[kraken]: https://support.kraken.com/articles/perpetual-contract-specifications-for-clients-in-the-eea
+[fma]: https://www.ris.bka.gv.at/GeltendeFassung.wxe?Abfrage=Bundesnormen&Gesetzesnummer=20010637
+[esma]: https://www.esma.europa.eu/sites/default/files/2026-02/ESMA35-243228190-8024_-_Public_statement_on_derivatives_in_scope_of_the_CFD_product_intervention_measures.pdf
+[estg27a]: https://www.ris.bka.gv.at/NormDokument.wxe?Abfrage=Bundesnormen&Gesetzesnummer=10004570&Paragraf=27a
+[estg27]: https://www.ris.bka.gv.at/NormDokument.wxe?Abfrage=Bundesnormen&Gesetzesnummer=10004570&Paragraf=27
+[okx-api]: https://my.okx.com/docs-v5/en/
+
+### Trade review
 
 A second request receives the same evidence and the forecaster's thesis. It
 looks for a concrete flaw: old news, a different asset, a move that already
 happened, a weak source, contradictions or unsupported claims.
 
-- **Only a brake:** the reviewer can stop a paper purchase. It cannot start
+- **Only a brake:** the reviewer can stop a paper trade. It cannot start
   one or change probabilities, sizes or rules.
-- **No review, no purchase:** a failed, unfunded or invalid review is stored
+- **No review, no trade:** a failed, unfunded or invalid review is stored
   as `review_failed`. The forecast itself is kept and scored.
 - **Model:** the forecast model unless `AUTOHEDGE_MODEL_REVIEW` names
   another. A different model is more likely to notice different mistakes.
-- **Cost:** no request without a purchase. The ledger lists it as `Reviewer`.
-- **Control:** stopped purchases (`review_veto`) are priced like all others.
+- **Cost:** no request without a trade. The ledger lists it as `Reviewer`.
+- **Control:** stopped trades (`review_veto`) are priced like all others.
   The report compares their net result with the allowed ones and withholds
-  a verdict below 30 settled purchases in each group.
+  a verdict below 30 settled trades in each group.
 
 `--no-review` switches it off.
 

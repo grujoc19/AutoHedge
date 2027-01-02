@@ -8,7 +8,7 @@ import sqlite3
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -33,11 +33,13 @@ from autohedge.forecast.market import (
 from autohedge.forecast.model import (
     MAX_CANDIDATES,
     Answer,
+    Estimate,
     build_prompt,
     estimate,
     request,
     trust,
 )
+from autohedge.forecast.perps import OkxPerps
 from autohedge.forecast.report import (
     control_view,
     outcome,
@@ -81,6 +83,9 @@ class Settings:
     max_searches: int = 25
     review: bool = True
     discovery: bool = True
+    shorts: bool = False
+    # OKX Europe's fee depends on the account. This is the highest one found.
+    short_fee_bps: float = 10
     limits: RiskLimits = field(default_factory=RiskLimits)
 
     def __post_init__(self):
@@ -97,7 +102,11 @@ class Settings:
         if (
             not all(
                 math.isfinite(x) and 0 <= x <= 1000
-                for x in (self.fee_bps, self.slippage_bps)
+                for x in (
+                    self.fee_bps,
+                    self.slippage_bps,
+                    self.short_fee_bps,
+                )
             )
             or self.cost_bps <= 0
         ):
@@ -114,6 +123,10 @@ class Settings:
     @property
     def cost_bps(self) -> float:
         return 2 * (self.fee_bps + self.slippage_bps)
+
+    @property
+    def short_cost_bps(self) -> float:
+        return 2 * (self.short_fee_bps + self.slippage_bps)
 
     @property
     def horizon_ms(self) -> int:
@@ -267,6 +280,48 @@ def track_record(history: Sequence[Mapping]) -> dict:
     }
 
 
+def consider(
+    answer: Answer,
+    features: Features,
+    weight: float,
+    settings: Settings,
+    perps: OkxPerps | None,
+    now_ms: int,
+) -> Estimate:
+    """Value the better side. A promising short needs a real contract."""
+    expected = estimate(
+        answer,
+        features.outlook,
+        weight,
+        settings.cost_bps,
+        settings.short_cost_bps if settings.shorts else None,
+    )
+    if (
+        perps is None
+        or expected.side != "short"
+        or expected.net_bps < settings.limits.min_net_bps
+    ):
+        return expected
+    try:
+        contract = perps.quote(
+            features.symbol,
+            features.price,
+            now_ms=now_ms,
+            horizon_ms=settings.horizon_ms,
+            # Half the spread is the slippage of each side.
+            max_spread_bps=2 * settings.slippage_bps,
+        )
+    except MarketError:
+        contract = None
+    if contract is None:
+        return expected
+    return replace(
+        expected,
+        contract=contract,
+        net_bps=expected.net_bps - contract.funding_cost_bps,
+    )
+
+
 def run_cycle(
     market: BinanceCandles,
     journal: Journal,
@@ -274,12 +329,15 @@ def run_cycle(
     provider: SwarmsProvider,
     settings: Settings,
     *,
+    perps: OkxPerps | None = None,
     halted: Callable[[], bool] = lambda: False,
     clock: Callable[[], int] = clock_ms,
 ) -> dict:
     """Run once. A failed step never turns into a trade."""
     now_ms = clock()
-    settled = journal.settle(market.price_at, now_ms)
+    settled = journal.settle(
+        market.price_at, now_ms, perps.result if perps else None
+    )
     (fresh, background), withheld = withhold(
         *recent_news(news, now_ms)
     )
@@ -403,11 +461,13 @@ def run_cycle(
             answer.index: (
                 candidate,
                 answer,
-                estimate(
+                consider(
                     answer,
-                    candidate.features.outlook,
+                    candidate.features,
                     weight,
-                    settings.cost_bps,
+                    settings,
+                    perps,
+                    now_ms,
                 ),
             )
             for candidate, answer in zip(
@@ -415,15 +475,15 @@ def run_cycle(
             )
         }
         reviews: dict[int, Review] = {}
-        purchases = {
-            index: (candidate, answer)
+        trades = {
+            index: (candidate, answer, expected.side)
             for index, (
                 candidate,
                 answer,
                 expected,
             ) in planned.items()
             if settings.review
-            # The reviewer would read these words. Unread means no purchase.
+            # The reviewer would read these words. Unread means no trade.
             and not suspicious(
                 f"{answer.thesis}\n{answer.invalidation}", own=True
             )
@@ -435,19 +495,19 @@ def run_cycle(
             )
             == "opened"
         }
-        if purchases:
+        if trades:
             found, reviews = review(
                 build_review_prompt(
-                    purchases,
+                    trades,
                     **context,
                     research=brief.text if brief else None,
                 ),
-                sorted(purchases),
+                sorted(trades),
                 provider,
             )
             detail["review"] = {
                 "status": found,
-                "purchases": len(purchases),
+                "trades": len(trades),
             }
         by_index = {control.index: control for control in controls}
         # Entry prices must be later than every model answer.
@@ -464,6 +524,7 @@ def run_cycle(
                 model=model,
                 horizon_ms=settings.horizon_ms,
                 cost_bps=settings.cost_bps,
+                short_cost_bps=settings.short_cost_bps,
                 trust=weight,
                 limits=settings.limits,
                 halted=halted(),
@@ -483,6 +544,7 @@ def run_cycle(
                     "p_down": answer.p_down,
                     "trust": round(weight, 3),
                     "expected_net_bps": round(expected.net_bps, 1),
+                    "side": row["side"],
                     "decision": row["decision"],
                     "paper_usd": round(row["notional"], 2),
                     "thesis": answer.thesis,
@@ -617,7 +679,18 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--no-review",
         action="store_true",
-        help="Buy on paper without the second model request that can stop a purchase.",
+        help="Trade on paper without the second model request that can stop a trade.",
+    )
+    parser.add_argument(
+        "--shorts",
+        action="store_true",
+        help="Also open paper shorts on OKX X-Perps, without leverage and with a stop-loss. Market data is for personal use under the OKX API Agreement.",
+    )
+    parser.add_argument(
+        "--short-fee-bps",
+        type=float,
+        default=10,
+        help="Fee per side of a short in basis points (default 10).",
     )
     parser.add_argument(
         "--symbols",
@@ -693,6 +766,8 @@ def main(args: list[str]) -> int:
             max_searches=options.max_searches,
             review=not options.no_review,
             discovery=not options.no_discovery,
+            shorts=options.shorts,
+            short_fee_bps=options.short_fee_bps,
         )
     except ValueError as exc:
         parser.error(str(exc))
@@ -722,6 +797,8 @@ def main(args: list[str]) -> int:
         )
         with httpx.Client(timeout=15) as client:
             market = BinanceCandles(client)
+            # Open shorts are also settled after --shorts was dropped.
+            perps = OkxPerps(client)
             if news is not None:
                 _poll_news(
                     news,
@@ -771,6 +848,7 @@ def main(args: list[str]) -> int:
                         news,
                         provider,
                         settings,
+                        perps=perps,
                         halted=stop_file.exists,
                     )
                     print(json.dumps(result), flush=True)

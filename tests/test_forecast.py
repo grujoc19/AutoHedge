@@ -175,7 +175,7 @@ class FakeProvider:
             return self.review or json.dumps(
                 {
                     "items": [
-                        verdict(p["index"]) for p in data["purchases"]
+                        verdict(p["index"]) for p in data["trades"]
                     ]
                 }
             )
@@ -739,6 +739,9 @@ class CycleTests(unittest.TestCase):
                 "research",
                 "review",
                 "relation",
+                "side",
+                "short",
+                "result_bps",
             ):
                 db.execute(
                     f"ALTER TABLE forecasts DROP COLUMN {column}"
@@ -767,10 +770,10 @@ class CycleTests(unittest.TestCase):
         )
         self.assertEqual(made["review"]["reason"], "old_news")
         self.assertEqual(
-            first["review"], {"status": "ok", "purchases": 1}
+            first["review"], {"status": "ok", "trades": 1}
         )
         data = json.loads(provider.reviewed[0].split("\nInput:\n")[1])
-        (purchase,) = data["purchases"]
+        (purchase,) = data["trades"]
         self.assertEqual(
             purchase["forecast"]["thesis"], "Specific event"
         )

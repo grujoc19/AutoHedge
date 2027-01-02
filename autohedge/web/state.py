@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from autohedge.costs import Ledger
 from autohedge.forecast.journal import Journal, RiskLimits
 from autohedge.forecast.market import DAY_MS, MINUTE_MS
-from autohedge.forecast.report import summarize
+from autohedge.forecast.report import summarize, trade_result
 from autohedge.news.store import NewsStore
 
 # The bot works every quarter hour. Allow one slow cycle.
@@ -41,7 +41,9 @@ def _web_link(url: object) -> str | None:
 def _net_usd(row: Mapping) -> float | None:
     if row["state"] != "settled":
         return None
-    return row["notional"] * (row["move_bps"] - row["cost_bps"]) / 1e4
+    if not row["notional"]:
+        return 0.0
+    return row["notional"] * trade_result(row) / 1e4
 
 
 def _forecast(row: Mapping) -> dict:
@@ -81,6 +83,8 @@ def _forecast(row: Mapping) -> dict:
         "thesis": answer["thesis"],
         "invalidation": answer["invalidation"],
         "relation": row.get("relation"),
+        "side": row.get("side") or "long",
+        "short": json.loads(row.get("short") or "null"),
         "news": [item["title"] for item in json.loads(row["news"])],
         "research": {
             "text": research["text"],

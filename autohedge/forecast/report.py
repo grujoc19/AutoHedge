@@ -9,7 +9,7 @@ from autohedge.forecast.model import trust
 
 # Below this many settled forecasts the report withholds a verdict.
 MIN_SAMPLE = 200
-# Reviews only happen before purchases, which are rare.
+# Reviews only happen before trades, which are rare.
 MIN_REVIEWED = 30
 BINS = (0, 0.2, 0.4, 0.6, 0.8, 1.0001)
 
@@ -25,6 +25,23 @@ def brier(p_up: float, p_down: float, result: int) -> float:
         + (p_down - (result == -1)) ** 2
         + (1 - p_up - p_down - (result == 0)) ** 2
     )
+
+
+def _side(row: Mapping) -> str:
+    # Journals from before shorts lack the column or keep it empty.
+    return (
+        row["side"] if "side" in row.keys() else None  # noqa: SIM118
+    ) or "long"
+
+
+def _hold(row: Mapping) -> float:
+    """Net result of buying the asset, whatever was decided."""
+    return row["move_bps"] - row["cost_bps"]
+
+
+def trade_result(row: Mapping) -> float | None:
+    """Net result of the chosen side. None for a short without a contract."""
+    return row["result_bps"] if _side(row) == "short" else _hold(row)
 
 
 def control_view(rows: Sequence[Mapping]) -> list[dict]:
@@ -96,8 +113,10 @@ def _interval(values: Sequence[float]) -> list[float] | None:
     return [round(mean - margin, 2), round(mean + margin, 2)]
 
 
-def _strategy(rows, choose: Callable) -> dict:
-    net = [r["move_bps"] - r["cost_bps"] for r in rows if choose(r)]
+def _strategy(
+    rows, choose: Callable, value: Callable = _hold
+) -> dict:
+    net = [value(r) for r in rows if choose(r)]
     return {
         "trades": len(net),
         "mean_net_bps": _round(fmean(net), 2) if net else None,
@@ -161,7 +180,7 @@ def _discovered(done: Sequence[Mapping]) -> dict | None:
 
 
 def _review(done: Sequence[Mapping]) -> dict | None:
-    """Did the purchases that the reviewer stopped really do worse?"""
+    """Did the trades that the reviewer stopped really do worse?"""
     groups = {"allowed": [], "stopped": []}
     for r in done:
         # Journals from before the reviewer lack the column.
@@ -175,7 +194,7 @@ def _review(done: Sequence[Mapping]) -> dict | None:
     verdict = "insufficient_sample"
     if min(map(len, groups.values())) >= MIN_REVIEWED:
         allowed, stopped = (
-            [r["move_bps"] - r["cost_bps"] for r in rows]
+            [trade_result(r) for r in rows]
             for rows in groups.values()
         )
         gain = fmean(allowed) - fmean(stopped)
@@ -191,9 +210,32 @@ def _review(done: Sequence[Mapping]) -> dict | None:
             else "no_measurable_difference"
         )
     return {
-        name: _strategy(rows, lambda r: True)
+        name: _strategy(rows, lambda r: True, trade_result)
         for name, rows in groups.items()
     } | {"min_sample": MIN_REVIEWED, "verdict": verdict}
+
+
+def _sides(done: Sequence[Mapping]) -> dict:
+    """Longs and shorts apart, once there are shorts."""
+    shorts = [
+        r for r in done if r["notional"] > 0 and _side(r) == "short"
+    ]
+    if not shorts:
+        return {}
+    cost = json.loads(shorts[-1]["short"])["cost_bps"]
+    return {
+        "model_longs": _strategy(
+            done, lambda r: r["notional"] > 0 and _side(r) == "long"
+        ),
+        "model_shorts": _strategy(
+            shorts, lambda r: True, trade_result
+        ),
+        # Approximate: spot moves without funding and stop-loss. In a falling
+        # market this shows how much of the result needed no model.
+        "short_every_event": _strategy(
+            done, lambda r: True, lambda r: -r["move_bps"] - cost
+        ),
+    }
 
 
 def _benchmark(rows, side_cost_bps: float) -> dict | None:
@@ -236,9 +278,8 @@ def summarize(snapshot: dict) -> dict:
     equity = peak = start or 0.0
     drawdown = 0.0
     for r in settled:
-        equity += (
-            r["notional"] * (r["move_bps"] - r["cost_bps"]) / 10_000
-        )
+        if r["notional"] > 0:
+            equity += r["notional"] * trade_result(r) / 10_000
         peak = max(peak, equity)
         drawdown = max(drawdown, 1 - equity / peak if peak else 0)
     groups = {}
@@ -335,8 +376,11 @@ def summarize(snapshot: dict) -> dict:
                 "discovered": _discovered(done),
                 "same_events": {
                     "model_trades": _strategy(
-                        done, lambda r: r["notional"] > 0
+                        done,
+                        lambda r: r["notional"] > 0,
+                        trade_result,
                     ),
+                    **_sides(done),
                     "momentum_rule": _strategy(
                         done, lambda r: r["momentum_long"]
                     ),
@@ -412,6 +456,9 @@ def render(report: dict) -> str:
     }
     names = {
         "model_trades": "KI-Trades",
+        "model_longs": "  davon Käufe",
+        "model_shorts": "  davon Shorts",
+        "short_every_event": "Jedes Ereignis shorten (ca.)",
         "momentum_rule": "Regel: Kurs steigt seit 1 h",
         "buy_every_event": "Jedes Ereignis kaufen",
     }
@@ -460,8 +507,8 @@ def render(report: dict) -> str:
             )
         if check := m["review"]:
             effect = {
-                "helps": "erkennt schlechte Käufe",
-                "hurts": "stoppt die besseren Käufe",
+                "helps": "erkennt schlechte Trades",
+                "hurts": "stoppt die besseren Trades",
             }.get(check["verdict"], effects[check["verdict"]])
             lines.insert(
                 -1,

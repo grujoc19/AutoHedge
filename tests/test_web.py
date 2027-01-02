@@ -186,6 +186,9 @@ class WebTests(unittest.TestCase):
                 "research",
                 "review",
                 "relation",
+                "side",
+                "short",
+                "result_bps",
             ):
                 db.execute(
                     f"ALTER TABLE forecasts DROP COLUMN {column}"
