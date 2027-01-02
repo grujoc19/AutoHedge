@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from autohedge.costs import Ledger
 from autohedge.forecast.journal import Journal, RiskLimits
 from autohedge.forecast.market import DAY_MS, MINUTE_MS
-from autohedge.forecast.report import summarize
+from autohedge.forecast.report import summarize, trade_result
 from autohedge.news.store import NewsStore
 
 # The bot works every quarter hour. Allow one slow cycle.
@@ -41,7 +41,9 @@ def _web_link(url: object) -> str | None:
 def _net_usd(row: Mapping) -> float | None:
     if row["state"] != "settled":
         return None
-    return row["notional"] * (row["move_bps"] - row["cost_bps"]) / 1e4
+    if not row["notional"]:
+        return 0.0
+    return row["notional"] * trade_result(row) / 1e4
 
 
 def _forecast(row: Mapping) -> dict:
@@ -80,6 +82,9 @@ def _forecast(row: Mapping) -> dict:
         "priced_in": answer["priced_in"],
         "thesis": answer["thesis"],
         "invalidation": answer["invalidation"],
+        "relation": row.get("relation"),
+        "side": row.get("side") or "long",
+        "short": json.loads(row.get("short") or "null"),
         "news": [item["title"] for item in json.loads(row["news"])],
         "research": {
             "text": research["text"],
@@ -156,6 +161,21 @@ def _last_cycle(journal: Journal, now_ms: int) -> dict:
     }
 
 
+def _withheld(journal: Journal, now_ms: int) -> list[str]:
+    """Titles of news that no model got to read, without repetition."""
+    with journal._connect() as db:
+        rows = db.execute(
+            "SELECT detail FROM cycles WHERE as_of_ms>=? ORDER BY id",
+            (now_ms - DAY_MS,),
+        ).fetchall()
+    titles = {
+        title: None
+        for row in rows
+        for title in json.loads(row[0]).get("withheld_news", ())
+    }
+    return list(titles)
+
+
 def _forecasts(path: Path, now_ms: int) -> dict | None:
     if not path.is_file():
         return None
@@ -171,6 +191,7 @@ def _forecasts(path: Path, now_ms: int) -> dict | None:
         "max_open": RiskLimits().max_open,
         "min_net_bps": RiskLimits().min_net_bps,
         "items": [_forecast(r) for r in newest[:MAX_FORECASTS]],
+        "withheld_news": _withheld(journal, now_ms),
         "searches_today": journal.searches_today(now_ms),
     }
 

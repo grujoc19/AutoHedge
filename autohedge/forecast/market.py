@@ -71,6 +71,32 @@ def parse_candles(rows: object) -> list[Candle]:
     return candles
 
 
+def fetch_json(
+    client: httpx.Client, url: str, params: dict
+) -> object:
+    """One public GET request without redirects or retries."""
+    try:
+        with client.stream(
+            "GET",
+            url,
+            params=params,
+            follow_redirects=False,
+            timeout=15,
+        ) as response:
+            if response.status_code != 200:
+                raise MarketError(f"HTTP {response.status_code}")
+            body = bytearray()
+            for chunk in response.iter_bytes(65536):
+                body.extend(chunk)
+                if len(body) > MAX_BYTES:
+                    raise MarketError("response_too_large")
+        return json.loads(body)
+    except httpx.HTTPError as exc:
+        raise MarketError(type(exc).__name__) from exc
+    except (ValueError, RecursionError) as exc:
+        raise MarketError("invalid_json") from exc
+
+
 class BinanceCandles:
     """The market data source. Tests and replays supply the same methods."""
 
@@ -78,26 +104,7 @@ class BinanceCandles:
         self.client = client
 
     def _get(self, path: str, **params) -> object:
-        try:
-            with self.client.stream(
-                "GET",
-                f"{API}/{path}",
-                params=params,
-                follow_redirects=False,
-                timeout=15,
-            ) as response:
-                if response.status_code != 200:
-                    raise MarketError(f"HTTP {response.status_code}")
-                body = bytearray()
-                for chunk in response.iter_bytes(65536):
-                    body.extend(chunk)
-                    if len(body) > MAX_BYTES:
-                        raise MarketError("response_too_large")
-            return json.loads(body)
-        except httpx.HTTPError as exc:
-            raise MarketError(type(exc).__name__) from exc
-        except (ValueError, RecursionError) as exc:
-            raise MarketError("invalid_json") from exc
+        return fetch_json(self.client, f"{API}/{path}", params)
 
     def symbols(
         self, limit: int | None, min_volume: float = 0

@@ -8,19 +8,21 @@ import sqlite3
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
 
 from autohedge.config import ResearchConfig
+from autohedge.forecast.discover import MAX_ARTICLES, discover
 from autohedge.forecast.events import (
     Features,
     announced,
     measure,
     select,
 )
+from autohedge.forecast.guard import clean, suspicious
 from autohedge.forecast.journal import Journal, RiskLimits
 from autohedge.forecast.market import (
     DAY_MS,
@@ -31,11 +33,13 @@ from autohedge.forecast.market import (
 from autohedge.forecast.model import (
     MAX_CANDIDATES,
     Answer,
+    Estimate,
     build_prompt,
     estimate,
     request,
     trust,
 )
+from autohedge.forecast.perps import OkxPerps
 from autohedge.forecast.report import (
     control_view,
     outcome,
@@ -52,7 +56,7 @@ from autohedge.forecast.review import (
     build_review_prompt,
     review,
 )
-from autohedge.news.feeds import ANNOUNCEMENTS, NewsItem
+from autohedge.news.feeds import ANNOUNCEMENTS, SOCIAL, NewsItem
 from autohedge.news.store import NewsStore
 from autohedge.providers import SwarmsProvider
 
@@ -78,6 +82,10 @@ class Settings:
     research_model: str | None = None
     max_searches: int = 25
     review: bool = True
+    discovery: bool = True
+    shorts: bool = False
+    # OKX Europe's fee depends on the account. This is the highest one found.
+    short_fee_bps: float = 10
     limits: RiskLimits = field(default_factory=RiskLimits)
 
     def __post_init__(self):
@@ -94,7 +102,11 @@ class Settings:
         if (
             not all(
                 math.isfinite(x) and 0 <= x <= 1000
-                for x in (self.fee_bps, self.slippage_bps)
+                for x in (
+                    self.fee_bps,
+                    self.slippage_bps,
+                    self.short_fee_bps,
+                )
             )
             or self.cost_bps <= 0
         ):
@@ -111,6 +123,10 @@ class Settings:
     @property
     def cost_bps(self) -> float:
         return 2 * (self.fee_bps + self.slippage_bps)
+
+    @property
+    def short_cost_bps(self) -> float:
+        return 2 * (self.short_fee_bps + self.slippage_bps)
 
     @property
     def horizon_ms(self) -> int:
@@ -175,6 +191,22 @@ def recent_news(
     return [i for i in items if i.published_at >= fresh], items
 
 
+def withhold(
+    *groups: Sequence[NewsItem],
+) -> tuple[list[list[NewsItem]], list[str]]:
+    """Drop articles that address a model. Return the rest and their titles."""
+    flagged = {
+        item.source_id: clean(item.title, 200)
+        for group in groups
+        for item in group
+        if suspicious(f"{item.title}\n{item.summary[:1200]}")
+    }
+    return [
+        [i for i in group if i.source_id not in flagged]
+        for group in groups
+    ], list(flagged.values())
+
+
 def trend(candles: Sequence[Candle], now_ms: int) -> float | None:
     """Share of moving averages below the last daily close."""
     longest = max(TREND_DAYS)
@@ -210,6 +242,11 @@ def update_benchmark(
         )
 
 
+def _own_words(thesis: str) -> str:
+    """Earlier answers return to the model and must not carry instructions."""
+    return "" if suspicious(thesis, own=True) else clean(thesis, 200)
+
+
 def track_record(history: Sequence[Mapping]) -> dict:
     """Condensed results the model may learn from. All of them are settled."""
     if not history:
@@ -231,7 +268,9 @@ def track_record(history: Sequence[Mapping]) -> dict:
                 "symbol": r["symbol"],
                 "trigger": r["trigger"],
                 "event_type": json.loads(r["answer"])["event_type"],
-                "thesis": json.loads(r["answer"])["thesis"][:200],
+                "thesis": _own_words(
+                    json.loads(r["answer"])["thesis"]
+                ),
                 "p_up": r["p_up"],
                 "p_down": r["p_down"],
                 "move_bps": round(r["move_bps"]),
@@ -241,6 +280,48 @@ def track_record(history: Sequence[Mapping]) -> dict:
     }
 
 
+def consider(
+    answer: Answer,
+    features: Features,
+    weight: float,
+    settings: Settings,
+    perps: OkxPerps | None,
+    now_ms: int,
+) -> Estimate:
+    """Value the better side. A promising short needs a real contract."""
+    expected = estimate(
+        answer,
+        features.outlook,
+        weight,
+        settings.cost_bps,
+        settings.short_cost_bps if settings.shorts else None,
+    )
+    if (
+        perps is None
+        or expected.side != "short"
+        or expected.net_bps < settings.limits.min_net_bps
+    ):
+        return expected
+    try:
+        contract = perps.quote(
+            features.symbol,
+            features.price,
+            now_ms=now_ms,
+            horizon_ms=settings.horizon_ms,
+            # Half the spread is the slippage of each side.
+            max_spread_bps=2 * settings.slippage_bps,
+        )
+    except MarketError:
+        contract = None
+    if contract is None:
+        return expected
+    return replace(
+        expected,
+        contract=contract,
+        net_bps=expected.net_bps - contract.funding_cost_bps,
+    )
+
+
 def run_cycle(
     market: BinanceCandles,
     journal: Journal,
@@ -248,16 +329,52 @@ def run_cycle(
     provider: SwarmsProvider,
     settings: Settings,
     *,
+    perps: OkxPerps | None = None,
     halted: Callable[[], bool] = lambda: False,
     clock: Callable[[], int] = clock_ms,
 ) -> dict:
     """Run once. A failed step never turns into a trade."""
     now_ms = clock()
-    settled = journal.settle(market.price_at, now_ms)
-    fresh, background = recent_news(news, now_ms)
+    settled = journal.settle(
+        market.price_at, now_ms, perps.result if perps else None
+    )
+    (fresh, background), withheld = withhold(
+        *recent_news(news, now_ms)
+    )
+    posts = [i for i in background if i.feed in SOCIAL]
+    fresh, background = (
+        [i for i in group if i.feed not in SOCIAL]
+        for group in (fresh, background)
+    )
     measured, skipped = scan(market, settings, now_ms, fresh)
     update_benchmark(journal, market, measured, now_ms)
-    candidates = select(measured, fresh, busy=journal.busy())
+    busy = journal.busy()
+    links, discovery = {}, None
+    if settings.discovery:
+        # Announcements name their assets. Each article is read once.
+        readable = [i for i in fresh if i.feed not in ANNOUNCEMENTS]
+        unread = journal.unscreened([i.source_id for i in readable])
+        articles = [i for i in readable if i.source_id in unread][
+            :MAX_ARTICLES
+        ]
+        idle = [f.symbol for f in measured if f.symbol not in busy]
+        if articles and idle:
+            found, links = discover(articles, idle, provider)
+            if found == "ok":
+                journal.mark_screened(
+                    [i.source_id for i in articles], now_ms
+                )
+            discovery = {
+                "status": found,
+                "articles": len(articles),
+                "links": {
+                    symbol: link.relation
+                    for symbol, link in links.items()
+                },
+            }
+    candidates = select(
+        measured, fresh, busy=busy, links=links, posts=posts
+    )
     chosen = candidates[:MAX_CANDIDATES]
     detail = {
         "measured": len(measured),
@@ -268,6 +385,8 @@ def run_cycle(
         ],
         "settled": settled,
         "forecasts": [],
+        **({"withheld_news": withheld} if withheld else {}),
+        **({"discovery": discovery} if discovery else {}),
     }
     status = "no_event"
     brief: Brief | None = None
@@ -342,11 +461,13 @@ def run_cycle(
             answer.index: (
                 candidate,
                 answer,
-                estimate(
+                consider(
                     answer,
-                    candidate.features.outlook,
+                    candidate.features,
                     weight,
-                    settings.cost_bps,
+                    settings,
+                    perps,
+                    now_ms,
                 ),
             )
             for candidate, answer in zip(
@@ -354,14 +475,18 @@ def run_cycle(
             )
         }
         reviews: dict[int, Review] = {}
-        purchases = {
-            index: (candidate, answer)
+        trades = {
+            index: (candidate, answer, expected.side)
             for index, (
                 candidate,
                 answer,
                 expected,
             ) in planned.items()
             if settings.review
+            # The reviewer would read these words. Unread means no trade.
+            and not suspicious(
+                f"{answer.thesis}\n{answer.invalidation}", own=True
+            )
             and journal.preview(
                 expected,
                 now_ms=now_ms,
@@ -370,19 +495,19 @@ def run_cycle(
             )
             == "opened"
         }
-        if purchases:
+        if trades:
             found, reviews = review(
                 build_review_prompt(
-                    purchases,
+                    trades,
                     **context,
                     research=brief.text if brief else None,
                 ),
-                sorted(purchases),
+                sorted(trades),
                 provider,
             )
             detail["review"] = {
                 "status": found,
-                "purchases": len(purchases),
+                "trades": len(trades),
             }
         by_index = {control.index: control for control in controls}
         # Entry prices must be later than every model answer.
@@ -399,6 +524,7 @@ def run_cycle(
                 model=model,
                 horizon_ms=settings.horizon_ms,
                 cost_bps=settings.cost_bps,
+                short_cost_bps=settings.short_cost_bps,
                 trust=weight,
                 limits=settings.limits,
                 halted=halted(),
@@ -418,6 +544,7 @@ def run_cycle(
                     "p_down": answer.p_down,
                     "trust": round(weight, 3),
                     "expected_net_bps": round(expected.net_bps, 1),
+                    "side": row["side"],
                     "decision": row["decision"],
                     "paper_usd": round(row["notional"], 2),
                     "thesis": answer.thesis,
@@ -463,7 +590,10 @@ def _stopped(reason: str) -> int:
 
 
 def _poll_news(
-    store: NewsStore, client: httpx.Client, exchanges: bool = False
+    store: NewsStore,
+    client: httpx.Client,
+    exchanges: bool = False,
+    social: bool = False,
 ):
     """Refresh the selected feeds. Failures reduce coverage, never stop a cycle."""
     from autohedge.news.collector import DEFAULT_FEEDS, poll
@@ -473,6 +603,8 @@ def _poll_news(
         feeds.append("sec")
     if exchanges:
         feeds += ANNOUNCEMENTS
+    if social:
+        feeds += SOCIAL
     for item in poll(feeds, store, client):
         if item["status"] == "error":
             print(
@@ -524,6 +656,11 @@ def _parser() -> argparse.ArgumentParser:
         help="Also read official OKX listing and delisting announcements. For personal use under the OKX API Agreement.",
     )
     parser.add_argument(
+        "--social",
+        action="store_true",
+        help="Also read a fixed list of domain-verified Bluesky accounts. Posts add evidence but never select an asset.",
+    )
+    parser.add_argument(
         "--research",
         action="store_true",
         help="Let a Claude, GPT or Gemini model search the web for the cause of each event. Searches cost extra.",
@@ -535,9 +672,25 @@ def _parser() -> argparse.ArgumentParser:
         help="Web searches per UTC day (1-500, default 25). Forecasts continue without research afterwards.",
     )
     parser.add_argument(
+        "--no-discovery",
+        action="store_true",
+        help="Do not ask the model which other assets a new article affects.",
+    )
+    parser.add_argument(
         "--no-review",
         action="store_true",
-        help="Buy on paper without the second model request that can stop a purchase.",
+        help="Trade on paper without the second model request that can stop a trade.",
+    )
+    parser.add_argument(
+        "--shorts",
+        action="store_true",
+        help="Also open paper shorts on OKX X-Perps, without leverage and with a stop-loss. Market data is for personal use under the OKX API Agreement.",
+    )
+    parser.add_argument(
+        "--short-fee-bps",
+        type=float,
+        default=10,
+        help="Fee per side of a short in basis points (default 10).",
     )
     parser.add_argument(
         "--symbols",
@@ -580,6 +733,8 @@ def main(args: list[str]) -> int:
         parser.error("--research requires a forecast run")
     if options.exchange_news and (options.report or options.no_news):
         parser.error("--exchange-news requires a run with news")
+    if options.social and (options.report or options.no_news):
+        parser.error("--social requires a run with news")
     path = options.db.expanduser()
     if options.report:
         try:
@@ -610,6 +765,9 @@ def main(args: list[str]) -> int:
             else None,
             max_searches=options.max_searches,
             review=not options.no_review,
+            discovery=not options.no_discovery,
+            shorts=options.shorts,
+            short_fee_bps=options.short_fee_bps,
         )
     except ValueError as exc:
         parser.error(str(exc))
@@ -639,15 +797,26 @@ def main(args: list[str]) -> int:
         )
         with httpx.Client(timeout=15) as client:
             market = BinanceCandles(client)
+            # Open shorts are also settled after --shorts was dropped.
+            perps = OkxPerps(client)
             if news is not None:
-                _poll_news(news, client, options.exchange_news)
+                _poll_news(
+                    news,
+                    client,
+                    options.exchange_news,
+                    options.social,
+                )
             if options.scan_only:
                 now_ms = clock_ms()
-                fresh, _ = recent_news(news, now_ms)
+                (fresh, background), _ = withhold(
+                    *recent_news(news, now_ms)
+                )
+                posts = [i for i in background if i.feed in SOCIAL]
+                fresh = [i for i in fresh if i.feed not in SOCIAL]
                 measured, skipped = scan(
                     market, settings, now_ms, fresh
                 )
-                for c in select(measured, fresh):
+                for c in select(measured, fresh, posts=posts):
                     print(
                         json.dumps(
                             {
@@ -679,6 +848,7 @@ def main(args: list[str]) -> int:
                         news,
                         provider,
                         settings,
+                        perps=perps,
                         halted=stop_file.exists,
                     )
                     print(json.dumps(result), flush=True)
@@ -706,7 +876,12 @@ def main(args: list[str]) -> int:
                 # Shortly after the next quarter hour, when its bar is closed.
                 time.sleep(900 - time.time() % 900 + 5)
                 if news is not None:
-                    _poll_news(news, client, options.exchange_news)
+                    _poll_news(
+                        news,
+                        client,
+                        options.exchange_news,
+                        options.social,
+                    )
     except KeyboardInterrupt:
         return 130
     except (MarketError, OSError, sqlite3.Error) as exc:

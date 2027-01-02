@@ -104,7 +104,7 @@ The default alerts have shown no usable edge so far.
 
 `autohedge forecast` watches the 60 most traded pairs for news and unusual
 price moves, asks your model for probabilities and tests them with play
-money. Before each paper purchase a second model request looks for reasons
+money. Before each paper trade a second model request looks for reasons
 against it and can stop it. It never places real orders.
 
 ```bash
@@ -118,6 +118,17 @@ Add `--research` to `--watch` to let a Claude, GPT or Gemini model search
 the web for the cause of each event. The report then shows whether the
 research improved the forecasts. Searches cost about one US cent each and
 stop at 25 per day by default.
+
+The model also reads each new article once to find coins it affects without
+naming them. Add `--social` to use posts from a short list of verified
+project accounts on Bluesky as extra evidence. Posts alone never lead to a
+forecast. Texts with hidden or suspicious instructions are withheld from
+every model, see [foreign texts](DEVELOPMENT.md#foreign-texts).
+
+Add `--shorts` to also trade falling prices with play money. Shorts use the
+real prices and funding of OKX X-Perps, without leverage and with a 5%
+stop-loss. See [shorts](DEVELOPMENT.md#shorts), including what was checked
+about Austria.
 
 Add `--exchange-news` to read official OKX listing and delisting
 announcements as well. Read the

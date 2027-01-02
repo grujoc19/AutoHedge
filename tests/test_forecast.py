@@ -158,7 +158,9 @@ class FakeMarket:
 class FakeProvider:
     config = ResearchConfig(forecast="ollama_chat/test")
 
-    def __init__(self, reply, review=None):
+    def __init__(self, reply, review=None, discovery=None):
+        self.discovery = discovery
+        self.discovered = []
         self.reply = reply
         self.review = review
         self.prompts = []
@@ -173,7 +175,20 @@ class FakeProvider:
             return self.review or json.dumps(
                 {
                     "items": [
-                        verdict(p["index"]) for p in data["purchases"]
+                        verdict(p["index"]) for p in data["trades"]
+                    ]
+                }
+            )
+        if role == "discovery":
+            self.discovered.append(prompt)
+            data = json.loads(prompt.split("\nInput:\n")[1])
+            if isinstance(self.discovery, Exception):
+                raise self.discovery
+            return self.discovery or json.dumps(
+                {
+                    "items": [
+                        {"index": a["index"], "affected": []}
+                        for a in data["articles"]
                     ]
                 }
             )
@@ -719,7 +734,15 @@ class CycleTests(unittest.TestCase):
     def test_older_journal_is_extended_and_stays_readable(self):
         self.cycle(FakeMarket(), FakeProvider(reply()))
         with self.journal._connect() as db:
-            for column in ("control", "research", "review"):
+            for column in (
+                "control",
+                "research",
+                "review",
+                "relation",
+                "side",
+                "short",
+                "result_bps",
+            ):
                 db.execute(
                     f"ALTER TABLE forecasts DROP COLUMN {column}"
                 )
@@ -747,10 +770,10 @@ class CycleTests(unittest.TestCase):
         )
         self.assertEqual(made["review"]["reason"], "old_news")
         self.assertEqual(
-            first["review"], {"status": "ok", "purchases": 1}
+            first["review"], {"status": "ok", "trades": 1}
         )
         data = json.loads(provider.reviewed[0].split("\nInput:\n")[1])
-        (purchase,) = data["purchases"]
+        (purchase,) = data["trades"]
         self.assertEqual(
             purchase["forecast"]["thesis"], "Specific event"
         )
@@ -920,6 +943,7 @@ class ReportTests(unittest.TestCase):
             return {
                 "model": "m",
                 "horizon_ms": HOUR,
+                "trigger": "linked" if n % 2 else "news",
                 "cost_bps": 90.0,
                 "state": "settled",
                 "move_bps": move,

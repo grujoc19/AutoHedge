@@ -1,18 +1,19 @@
 """Deterministic selection of events that deserve a model's attention."""
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from statistics import fmean, median
 
 from autohedge.forecast.market import BAR_MS, Candle
-from autohedge.news.feeds import ANNOUNCEMENTS, NewsItem
+from autohedge.news.feeds import ANNOUNCEMENTS, SOCIAL, NewsItem
 
 MIN_BARS = 500
 BASELINE_BARS = 96
 VOLUME_RATIO = 5
 MOVE_RATIO = 8
 MAX_NEWS = 3
+MAX_POSTS = 2
 
 NAMES = {
     "AAVE": "Aave",
@@ -104,10 +105,19 @@ class Features:
 
 
 @dataclass(frozen=True)
+class Link:
+    """An article that affects an asset without naming it."""
+
+    article: NewsItem
+    relation: str
+
+
+@dataclass(frozen=True)
 class Candidate:
     trigger: str
     features: Features
     news: tuple[NewsItem, ...] = ()
+    relation: str | None = None
 
 
 def _bps(new: float, old: float) -> float:
@@ -181,6 +191,9 @@ def measure(
 def mentions(symbol: str, item: NewsItem) -> bool:
     """Match a full project name, a cashtag or an unambiguous ticker."""
     base = symbol.removesuffix("USDT")
+    if item.feed in SOCIAL and SOCIAL[item.feed].ticker:
+        # A project speaks about its own asset, whatever else it names.
+        return SOCIAL[item.feed].ticker == base
     text = f"{item.title}\n{item.summary}"
     ticker = re.escape(base)
     if item.feed in ANNOUNCEMENTS:
@@ -226,8 +239,14 @@ def select(
     news: Sequence[NewsItem],
     *,
     busy: frozenset[str] = frozenset(),
+    links: Mapping[str, Link] | None = None,
+    posts: Sequence[NewsItem] = (),
 ) -> list[Candidate]:
-    """Rank news events first, then unusual bars. Skip pairs still being scored."""
+    """Rank news events first, then unusual bars. Skip pairs still being scored.
+
+    Social media posts never select an asset. They are only added to one that
+    independent news or the market already selected.
+    """
     found = []
     for item in features:
         if item.symbol in busy:
@@ -239,20 +258,36 @@ def select(
             item.volume_ratio >= VOLUME_RATIO
             and item.move_ratio >= MOVE_RATIO
         )
-        if related or unusual:
+        link = None if related else (links or {}).get(item.symbol)
+        if related or link or unusual:
+            said = tuple(
+                post for post in posts if mentions(item.symbol, post)
+            )[:MAX_POSTS]
             trigger = "+".join(
                 name
                 for name, active in (
                     ("news", related),
+                    ("linked", link),
+                    ("social", said),
                     ("market", unusual),
                 )
                 if active
             )
-            found.append(Candidate(trigger, item, related))
+            found.append(
+                Candidate(
+                    trigger,
+                    item,
+                    ((link.article,) if link else related) + said,
+                    link.relation if link else None,
+                )
+            )
     found.sort(
         key=lambda c: (
-            c.trigger != "news+market",
-            not c.news,
+            # Posts must not help an asset to a better place.
+            c.trigger.replace("social+", "")
+            not in ("news+market", "linked+market"),
+            not {"news", "linked"} & set(c.trigger.split("+")),
+            c.relation is not None,
             -c.features.move_ratio,
             c.features.symbol,
         )

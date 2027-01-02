@@ -13,13 +13,14 @@ const open = new Set();
 
 const DECISIONS = {
   opened: "Gekauft",
-  edge_below_minimum: "Kein Kauf: Vorteil zu klein",
-  max_open_positions: "Kein Kauf: zu viele offen",
-  daily_loss_limit: "Kein Kauf: Tagesverlust erreicht",
-  kill_switch: "Kein Kauf: Bot angehalten",
-  no_equity: "Kein Kauf: Konto leer",
-  review_veto: "Kein Kauf: Prüfer dagegen",
-  review_failed: "Kein Kauf: Prüfung fehlgeschlagen",
+  edge_below_minimum: "Kein Trade: Vorteil zu klein",
+  max_open_positions: "Kein Trade: zu viele offen",
+  daily_loss_limit: "Kein Trade: Tagesverlust erreicht",
+  kill_switch: "Kein Trade: Bot angehalten",
+  no_equity: "Kein Trade: Konto leer",
+  review_veto: "Kein Trade: Prüfer dagegen",
+  no_contract: "Kein Trade: kein handelbarer Short-Kontrakt",
+  review_failed: "Kein Trade: Prüfung fehlgeschlagen",
 };
 const EVENTS = {
   listing: "Listing",
@@ -67,6 +68,20 @@ const REASONS = {
   contradiction: "widersprüchliche Belege",
   unsupported: "Begründung nicht belegt",
   other: "anderer Grund",
+};
+const TRIGGERS = {
+  news: "Nachricht nennt den Coin",
+  linked: "von der KI in einer Nachricht entdeckt",
+  social: "offizieller Beitrag auf Bluesky",
+  market: "auffällige Kursbewegung",
+};
+const RELATIONS = {
+  ecosystem: "gleiches Ökosystem",
+  partner: "Partner",
+  competitor: "Konkurrent",
+  sector: "gleiche Branche",
+  regulation: "Regulierung",
+  technology: "gleiche Technik",
 };
 const PARTS = { forecasts: "Prognosen", costs: "Kosten", news: "Nachrichten" };
 
@@ -124,7 +139,7 @@ function showStatus() {
       level = !good ? "critical" : state.halted ? "warning" : "good";
       text = `${good ? "Bot aktiv" : "Problem"}, ${time(last.at_ms)}: ${result}`;
     }
-    if (state.halted) text += ". Käufe angehalten (STOP-Datei)";
+    if (state.halted) text += ". Keine neuen Trades (STOP-Datei)";
   }
   $("status").replaceChildren(el("i", { class: `dot ${level}` }), text);
 }
@@ -308,19 +323,30 @@ function showVerdict(data) {
   }
   const trades = model.same_events.model_trades;
   add("Gewinn je KI-Trade", trades.mean_net_bps === null ? "–" : percent(trades.mean_net_bps / 10000, 2, "exceptZero"));
-  const every = model.same_events.buy_every_event;
-  add("Gewinn, wenn man alles kauft", every.mean_net_bps === null ? "–" : percent(every.mean_net_bps / 10000, 2, "exceptZero"));
+  for (const [key, name] of [
+    ["model_longs", "davon Käufe"],
+    ["model_shorts", "davon Shorts"],
+    ["buy_every_event", "Gewinn, wenn man alles kauft"],
+    ["short_every_event", "Gewinn, wenn man alles shortet (ca.)"],
+  ]) {
+    const group = model.same_events[key];
+    if (group) add(name, group.mean_net_bps === null ? "–" : percent(group.mean_net_bps / 10000, 2, "exceptZero"));
+  }
   const web = model.web_research;
   if (web) {
     // Both numbers come from the same events.
     add(`Fehler mit / ohne Recherche (${web.pairs} Ereignisse)`, `${score(web.brier_with)} / ${score(web.brier_without)}`);
     add("Nutzen der Recherche", RESEARCH[web.verdict]);
   }
+  const found = model.discovered;
+  if (found) {
+    add(`Fehler bei entdeckten Coins (${found.settled}), KI / Statistik`, `${score(found.brier_model)} / ${score(found.brier_base_rate)}`);
+  }
   const review = model.review;
   if (review) {
     for (const [name, group] of [["Durchgelassene", review.allowed], ["Gestoppte", review.stopped]]) {
       const mean = group.mean_net_bps;
-      add(`${name} Käufe (${group.trades})`, mean === null ? "–" : percent(mean / 10000, 2, "exceptZero"));
+      add(`${name} Trades (${group.trades})`, mean === null ? "–" : percent(mean / 10000, 2, "exceptZero"));
     }
     add("Nutzen des Prüfers", RESEARCH[review.verdict]);
   }
@@ -333,7 +359,7 @@ function showTiles(data) {
   const costs = state.costs;
   const unknown = costs && costs.unknown ? `, ${costs.unknown} Aufrufe ohne Preis` : "";
   const tiles = [
-    ["Offene Käufe", number(paper.open_positions), `von höchstens ${data.max_open}`],
+    ["Offene Trades", number(paper.open_positions), `von höchstens ${data.max_open}`],
     ["Größter Rückgang", percent(paper.max_drawdown_pct / 100, 2), "vom höchsten Kontostand"],
     ["KI-Kosten heute", costs ? usd(costs.today) : "–", costs ? `${usd(costs.month)} diesen Monat${unknown}, geschätzt` : "noch keine Aufrufe"],
     ["Internetsuchen heute", number(data.searches_today), "seit Mitternacht UTC"],
@@ -363,9 +389,32 @@ function odds(item) {
   );
 }
 
+function decision(item) {
+  if (item.decision === "opened" && item.side === "short") return "Short eröffnet";
+  return DECISIONS[item.decision] || item.decision;
+}
+
+function shortFacts(item) {
+  const short = item.short;
+  const price = (value) => `${value.toLocaleString("de-DE", { maximumSignificantDigits: 6 })}\u00a0$`;
+  const facts = [`Kontrakt: ${short.instrument}, ohne Hebel.`];
+  if (short.entry_price === undefined) {
+    facts.push(`Stop-Loss bei +${number(short.stop_pct, 1)}\u00a0% Kursanstieg.`);
+    return facts;
+  }
+  facts.push(
+    `Einstieg ${price(short.entry_price)}, Ausstieg ${price(short.exit_price)}${short.stopped ? " durch Stop-Loss" : ""}.`,
+    `Funding: ${percent(short.funding_bps / 10000, 3, "exceptZero")}. Gebühren und Slippage: ${percent(short.cost_bps / 10000, 2)}.`,
+  );
+  return facts;
+}
+
 function details(item) {
   const cell = el("td", { colspan: "7" });
   const add = (title, ...content) => cell.append(el("h3", {}, title), ...content);
+  const causes = item.trigger.split("+").map((name) => TRIGGERS[name] || name);
+  if (item.relation) causes.push(`Verbindung: ${RELATIONS[item.relation] || item.relation}`);
+  add("Auslöser", el("p", {}, causes.join(", ")));
   add("Begründung der KI", el("p", { class: "text" }, item.thesis));
   add("Was dagegen spräche", el("p", { class: "text" }, item.invalidation));
   if (item.review) {
@@ -374,7 +423,7 @@ function details(item) {
     add("KI-Prüfer", el("p", { class: "text" }, `${verdict}: ${item.review.explanation}`));
   }
   if (item.news.length) {
-    add("Auslösende Nachrichten", el("ul", {}, ...item.news.map((title) => el("li", {}, title))));
+    add("Nachrichten", el("ul", {}, ...item.news.map((title) => el("li", {}, title))));
   }
   if (item.research) {
     add("Internet-Recherche", el("p", { class: "text" }, item.research.text));
@@ -384,13 +433,14 @@ function details(item) {
   }
   const facts = [
     `Übliche Chance: ${percent(item.base_up)} Anstieg, ${percent(item.base_down)} Rückgang.`,
-    `Erwarteter Gewinn nach Kosten: ${percent(item.net_bps / 10000, 2, "exceptZero")}. Für einen Kauf nötig: mindestens ${percent(state.forecasts.min_net_bps / 10000, 2, "exceptZero")}.`,
+    `Erwarteter Gewinn nach Kosten (${item.side === "short" ? "Short" : "Kauf"}): ${percent(item.net_bps / 10000, 2, "exceptZero")}. Für einen Trade nötig: mindestens ${percent(state.forecasts.min_net_bps / 10000, 2, "exceptZero")}.`,
   ];
   if (item.without_research) {
     facts.push(`Ohne Recherche: ${percent(item.without_research.p_up)} steigt, ${percent(item.without_research.p_down)} fällt.`);
   }
   if (item.notional > 0) facts.push(`Einsatz: ${usd(item.notional)}.`);
   facts.push(`Modell: ${item.model}.`);
+  if (item.short) add("Short", el("p", {}, shortFacts(item).join(" ")));
   add("Rechnung", el("p", {}, facts.join(" ")));
   return el("tr", { class: "detail", id: `detail-${item.id}` }, cell);
 }
@@ -429,7 +479,7 @@ function showForecasts(data) {
         ),
         el("td", {}, EVENTS[item.event_type] || item.event_type),
         odds(item),
-        el("td", {}, DECISIONS[item.decision] || item.decision),
+        el("td", {}, decision(item)),
         el("td", { class: "num" }, move),
         el("td", { class: "num" }, result),
       ),
@@ -444,6 +494,9 @@ function showForecasts(data) {
 
 function showNews() {
   const news = state.news;
+  const withheld = (state.forecasts && state.forecasts.withheld_news) || [];
+  $("withheld").hidden = !withheld.length;
+  $("withheld").textContent = `Verdächtige Texte, die keine KI zu lesen bekam (24 Stunden): ${withheld.join(" | ")}`;
   $("news-card").hidden = !news || !news.length;
   if (!news) return;
   $("news").replaceChildren(

@@ -7,9 +7,19 @@ from dataclasses import dataclass
 from typing import Literal, get_args
 
 Specialist = Literal["sentiment", "quant", "risk", "execution"]
-Role = Literal["director", "forecast", "review", Specialist]
+Role = Literal[
+    "director", "forecast", "review", "discovery", Specialist
+]
 SPECIALISTS = get_args(Specialist)
-MODEL_ROLES = ("director", "forecast", "review", *SPECIALISTS)
+MODEL_ROLES = (
+    "director",
+    "forecast",
+    "review",
+    "discovery",
+    *SPECIALISTS,
+)
+# These use the forecast model unless they have their own.
+FORECAST_ROLES = ("review", "discovery")
 
 
 @dataclass(frozen=True)
@@ -22,6 +32,7 @@ class ResearchConfig:
     forecast: str = "gpt-4.1"
     # None means the forecast model.
     review: str | None = None
+    discovery: str | None = None
     enable_exa: bool = False
     cache_ttl_seconds: int = 0
 
@@ -35,8 +46,9 @@ class ResearchConfig:
             )
         if not isinstance(self.enable_exa, bool):
             raise TypeError("enable_exa must be a boolean")
-        if self.review is None:
-            object.__setattr__(self, "review", self.forecast)
+        for role in FORECAST_ROLES:
+            if getattr(self, role) is None:
+                object.__setattr__(self, role, self.forecast)
         for role in MODEL_ROLES:
             model = getattr(self, role)
             # LiteLLM model IDs, including provider/model and Ollama tags.
@@ -61,7 +73,7 @@ class ResearchConfig:
         for role in MODEL_ROLES:
             key = f"AUTOHEDGE_MODEL_{role.upper()}"
             model = env.get(
-                key, None if role == "review" else default
+                key, None if role in FORECAST_ROLES else default
             )
             if model is not None:
                 models[role] = model.strip()

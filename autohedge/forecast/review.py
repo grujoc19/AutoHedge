@@ -1,6 +1,6 @@
-"""Let a second model request object to a purchase before it happens.
+"""Let a second model request object to a trade before it happens.
 
-A review can only stop a paper purchase. It never starts one and never
+A review can only stop a paper trade. It never starts one and never
 changes probabilities, size or rules.
 """
 
@@ -54,7 +54,7 @@ class _Batch(BaseModel):
 
 
 def build_review_prompt(
-    purchases: Mapping[int, tuple[Candidate, Answer]],
+    trades: Mapping[int, tuple[Candidate, Answer, str]],
     *,
     as_of_ms: int,
     horizon_ms: int,
@@ -63,12 +63,13 @@ def build_review_prompt(
     background: Sequence[NewsItem] = (),
     research: str | None = None,
 ) -> str:
-    """Purchases keep their event index, which the web research refers to."""
+    """Trades keep their event index, which the web research refers to."""
     now = datetime.fromtimestamp(as_of_ms / 1000, timezone.utc)
     return (
-        "A forecaster wants to buy each crypto asset below and hold it over "
-        "the horizon. You are the independent reviewer. Look for a concrete "
-        "reason against each purchase. Check that the news concerns this "
+        "A forecaster wants to open each crypto trade below and hold it over "
+        "the horizon. A long profits from a rise, a short from a fall. "
+        "You are the independent reviewer. Look for a concrete "
+        "reason against each trade. Check that the news concerns this "
         "asset and not a similar name, is new, comes from a credible source "
         "and supports the thesis, and that the measured returns do not "
         "already reflect it. Veto if the input shows such a flaw or if the "
@@ -96,17 +97,19 @@ def build_review_prompt(
                     describe_article(item) for item in background
                 ],
                 **({"web_research": research} if research else {}),
-                "purchases": [
+                "trades": [
                     describe_event(index, candidate)
                     | {
+                        "side": side,
                         "forecast": answer.model_dump(
                             exclude={"index"}
-                        )
+                        ),
                     }
                     for index, (
                         candidate,
                         answer,
-                    ) in purchases.items()
+                        side,
+                    ) in trades.items()
                 ],
             }
         )

@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 
 from autohedge.costs import SCALE, Ledger, pricing
 from autohedge.forecast.events import NAMES, Candidate
+from autohedge.forecast.guard import clean, suspicious
 from autohedge.providers import BudgetError
 
 PROVIDERS = ("anthropic", "gemini", "openai")
@@ -109,8 +110,8 @@ def build_question(
                 "headlines": [
                     {
                         "published_at": item.published_at.isoformat(),
-                        "title": item.title[:300],
-                        "summary": item.summary[:500],
+                        "title": clean(item.title, 300),
+                        "summary": clean(item.summary, 500),
                     }
                     for item in candidate.news
                 ],
@@ -299,10 +300,16 @@ def investigate(
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
     if not complete or not text:
         return "incomplete", None, searches
+    if suspicious(text):
+        # A visited page may have planted instructions for later requests.
+        return "suspicious", None, searches
     return (
         "ok",
         Brief(
-            text[:MAX_BRIEF_CHARS], _sources(links), searches, model
+            clean(text, MAX_BRIEF_CHARS),
+            _sources(links),
+            searches,
+            model,
         ),
         searches,
     )

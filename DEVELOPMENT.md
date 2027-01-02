@@ -44,8 +44,8 @@ in the process when injecting one. Keep secrets out of Git and prompts.
 
 `AUTOHEDGE_MODEL_<ROLE>` overrides `AUTOHEDGE_MODEL`, which overrides
 built-in defaults. Roles are DIRECTOR, SENTIMENT, QUANT, RISK,
-EXECUTION, FORECAST and REVIEW. Defaults are `gpt-4.1` except SENTIMENT
-(`gpt-4o-mini`) and REVIEW, which always follows FORECAST.
+EXECUTION, FORECAST, REVIEW and DISCOVERY. Defaults are `gpt-4.1` except
+SENTIMENT (`gpt-4o-mini`). REVIEW and DISCOVERY always follow FORECAST.
 Set the global model for an all-local team and remove cloud overrides.
 Empty IDs are errors. IDs are syntax checked. Availability, credentials
 and tool support depend on the provider. Use a tool-capable director for
@@ -260,7 +260,8 @@ four hours and relative to BTC, before costs:
 | Delistings | 16 | -82 bps | -107 bps |
 
 Buying every listing would not cover 90 bps of costs. Delistings fell, but
-the paper account cannot sell short. The sample is small and omits coins
+[shorts](#shorts) need a listed contract, which such coins often lack. The
+sample is small and omits coins
 that Binance has removed.
 
 ### Collection behavior
@@ -577,12 +578,12 @@ probabilities. Selection, valuation, position size and settlement are code.
 5. **Value** them with the asset's own historical move sizes, minus costs
    and minus any recent upward drift. A model that repeats base rates
    therefore never trades.
-6. **Gate** the paper position. Long only, 5% of realized equity, at most
+6. **Gate** the paper position. Long only unless `--shorts` is set, 5% of realized equity, at most
    ten open positions, at least 20 bps expected net gain, no new positions
    after losing 3% in a UTC day or while a `STOP` file exists next to the
    journal. Forecasts continue and are scored in every case.
-7. **Review** each purchase the gate would allow, in one further request.
-   See [below](#purchase-review).
+7. **Review** each trade the gate would allow, in one further request.
+   See [below](#trade-review).
 
 Defaults are a 4-hour horizon, 40 bps fee and 5 bps slippage per side.
 Change them with `--horizon-hours`, `--fee-bps` and `--slippage-bps`.
@@ -592,22 +593,148 @@ equity of 10,000 USD is fixed in the journal, `.autohedge/forecast.sqlite3`.
 A failed or blocked model call stores its status and no forecast. The next
 cycle continues in `--watch` mode. A rate limit ends the current scan.
 
-### Purchase review
+### Discovery
+
+Code only recognizes assets that an article names. Before the selection, one
+request per cycle therefore reads up to 15 new articles and returns assets
+they affect indirectly, such as partners or tokens of the same ecosystem.
+
+- **Output:** article numbers, tickers of watched pairs and one of six fixed
+  categories. Unknown tickers are dropped. At most three assets per cycle
+  become events with the trigger `linked`.
+- **Effect:** a link only starts a normal forecast. The same rules and the
+  review decide about a purchase.
+- **Once per article:** a failed request is repeated while the article is
+  less than an hour old. No request is made without new articles.
+- **Control:** the report scores `linked` forecasts separately.
+
+`--no-discovery` switches it off. `AUTOHEDGE_MODEL_DISCOVERY` selects another
+model.
+
+### Social media
+
+`--social` reads the public Bluesky API without an account. Bluesky's
+`robots.txt` allows this. Most platforms were ruled out: X charges 0.005 USD
+per post read and Reddit requires an approved application.
+
+- **Fixed accounts:** `SOCIAL` in `autohedge/news/feeds.py` pins each account
+  to its permanent ID and its own web domain. Posts are rejected once the
+  domain no longer confirms the account. There is no search or hashtag.
+- **Own words only:** reposts, replies, quoted texts and posts with
+  moderation labels are ignored, including the author's request not to show
+  them without a login.
+- **Evidence only:** a post never selects an asset and is not read by the
+  discovery step. It is added when independent news or the market already
+  selected the asset. A project can only speak about its own asset.
+- **Low coverage:** on 2027-01-01 only 18 of 83 checked project domains had
+  an account and few of them still posted. Expect little effect.
+
+A verified account can still be taken over or advertise. That is why posts
+need independent confirmation. Before adding an account, check the domain on
+the project's website and take the ID from `app.bsky.actor.getProfile`.
+
+### Foreign texts
+
+Headlines, posts and web pages can contain instructions for a model. No
+filter detects every attack, so prompt injection cannot be ruled out. The
+design limits what a successful attack can achieve.
+
+1. **No powers:** models have no tools for orders, wallets, files or
+   settings. Only the web research can search. Answers must match a fixed
+   format and invalid ones are discarded.
+2. **Fixed limits:** a deceived model can at most cause a paper trade of 5%
+   that passes the gate and the review. Position count and daily loss are
+   limited by code.
+3. **Withholding:** `autohedge/forecast/guard.py` drops articles that address
+   a model, use names from the answer formats, hide text in invisible
+   characters or mix alphabets within a word. They are listed in the cycle
+   and on the web page. Web research with such text is discarded.
+4. **Cleaning:** remaining texts lose invisible and direction-changing
+   characters and are shortened.
+5. **No chain:** discovery passes on no free text. If a forecast repeats
+   instructions, it is neither reviewed nor bought and its text does not
+   return in later prompts.
+
+None of 822 stored articles and posts was withheld by mistake.
+
+### Shorts
+
+`--shorts` lets the paper account profit from falling prices. The forecast
+already contains `p_down`, so no further model request is needed.
+
+- **Contract:** OKX X-Perps, cash-settled futures with funding and a
+  five-year expiry. Code reads only public OKX data. A contract needs
+  250,000 USD daily volume, a spread of at most 10 bps (twice the assumed
+  slippage) and a price within 3% of Binance Spot. Otherwise the decision
+  is `no_contract`. On 2027-01-02 this left 24 of the 40 most traded pairs.
+- **Choice:** both sides are valued with the same probabilities and the
+  better one goes to the gate. Recent downward drift is deducted from a
+  short, just as upward drift is from a purchase.
+- **Costs:** 10 bps fee (`--short-fee-bps`) and 5 bps slippage per side.
+  Funding the short is expected to pay is deducted before the decision,
+  expected income is ignored. Settlement uses the actual payments.
+- **No leverage:** the margin equals the position. Size, position count,
+  daily loss limit, `STOP` file and review apply as for purchases.
+- **Stop-loss:** 5% above the entry, checked against every minute of the
+  contract's mark price. The exit is the worst of stop, open and close of
+  that minute, because a stop guarantees no price. The result is booked at
+  the end of the horizon, so the daily loss limit reacts only then.
+- **Scoring:** the Binance price still scores every forecast. The report
+  lists purchases and shorts separately, next to shorting every event. That
+  figure ignores funding and stops. It shows how much a falling market
+  alone would have earned.
+- **Outage:** a short stays open until OKX data is available again. It
+  becomes `unpriced` if the contract is gone or data is missing for a day.
+
+In a check over 24 hours the contracts for BTC and ENA moved within 0.03
+percentage points of Binance Spot.
+
+#### Perpetual futures in Austria
+
+Checked on 2027-01-02, neither legal nor tax advice. Only relevant for live
+trading, which does not exist here.
+
+- **Access:** Austrian retail clients need a provider licensed under MiFID
+  II. OKX Europe (Malta) offers [X-Perps][x-perps] to retail clients in the
+  EEA. Kraken offers [perpetual futures][kraken] through its Cypriot
+  company. Both require an appropriateness test. Neither page names Austria
+  separately.
+- **Leverage:** the Austrian regulator requires [50% margin][fma] for
+  contracts for difference on virtual currencies, a leverage of 2:1. ESMA
+  considers perpetual futures [likely to be in scope][esma]. Providers
+  still advertise 10:1. Without leverage the question does not arise.
+- **Tax:** the special rate of 27.5% does [not apply][estg27a] to
+  unsecuritized derivatives unless an Austrian institution voluntarily
+  withholds the tax. Foreign providers' profits therefore fall under the
+  progressive income tax. Losses cannot be [offset][estg27] against income
+  taxed at the special rate, such as spot crypto gains.
+- **Automation:** OKX documents a separate [API address][okx-api] for the
+  EEA with a demo mode. Nothing here uses it.
+
+[x-perps]: https://www.okx.com/en-eu/learn/okx-x-perps-mifid-regulated-crypto-futures-derivatives-europe
+[kraken]: https://support.kraken.com/articles/perpetual-contract-specifications-for-clients-in-the-eea
+[fma]: https://www.ris.bka.gv.at/GeltendeFassung.wxe?Abfrage=Bundesnormen&Gesetzesnummer=20010637
+[esma]: https://www.esma.europa.eu/sites/default/files/2026-02/ESMA35-243228190-8024_-_Public_statement_on_derivatives_in_scope_of_the_CFD_product_intervention_measures.pdf
+[estg27a]: https://www.ris.bka.gv.at/NormDokument.wxe?Abfrage=Bundesnormen&Gesetzesnummer=10004570&Paragraf=27a
+[estg27]: https://www.ris.bka.gv.at/NormDokument.wxe?Abfrage=Bundesnormen&Gesetzesnummer=10004570&Paragraf=27
+[okx-api]: https://my.okx.com/docs-v5/en/
+
+### Trade review
 
 A second request receives the same evidence and the forecaster's thesis. It
 looks for a concrete flaw: old news, a different asset, a move that already
 happened, a weak source, contradictions or unsupported claims.
 
-- **Only a brake:** the reviewer can stop a paper purchase. It cannot start
+- **Only a brake:** the reviewer can stop a paper trade. It cannot start
   one or change probabilities, sizes or rules.
-- **No review, no purchase:** a failed, unfunded or invalid review is stored
+- **No review, no trade:** a failed, unfunded or invalid review is stored
   as `review_failed`. The forecast itself is kept and scored.
 - **Model:** the forecast model unless `AUTOHEDGE_MODEL_REVIEW` names
   another. A different model is more likely to notice different mistakes.
-- **Cost:** no request without a purchase. The ledger lists it as `Reviewer`.
-- **Control:** stopped purchases (`review_veto`) are priced like all others.
+- **Cost:** no request without a trade. The ledger lists it as `Reviewer`.
+- **Control:** stopped trades (`review_veto`) are priced like all others.
   The report compares their net result with the allowed ones and withholds
-  a verdict below 30 settled purchases in each group.
+  a verdict below 30 settled trades in each group.
 
 `--no-review` switches it off.
 
@@ -616,7 +743,7 @@ happened, a weak source, contradictions or unsupported claims.
 `--research` adds one request before the forecast. The model searches the
 web for the cause of each event and writes a short brief. The next request
 sees the brief as untrusted data. Neither request can reach orders, wallets
-or risk rules.
+or risk rules. A brief with suspicious instructions is discarded.
 
 - **Models:** Claude, GPT and Gemini through the provider's own search. The
   forecast model is used unless `AUTOHEDGE_MODEL_RESEARCH` names another,

@@ -2,14 +2,19 @@
 
 import json
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from autohedge.forecast.events import Candidate
-from autohedge.forecast.market import DAY_MS, MINUTE_MS
+from autohedge.forecast.market import (
+    DAY_MS,
+    MINUTE_MS,
+    MarketError,
+)
 from autohedge.forecast.model import Answer, Estimate
+from autohedge.forecast.perps import ShortResult, UnknownContract
 from autohedge.forecast.review import Review
 
 UNPRICED_AFTER_MS = DAY_MS
@@ -24,6 +29,8 @@ class RiskLimits:
     max_open: int = 10
     daily_loss_pct: float = 3
     min_net_bps: float = 20
+    # Shorts only. Their loss would otherwise have no limit.
+    stop_pct: float = 5
 
     def __post_init__(self):
         if not (
@@ -34,6 +41,7 @@ class RiskLimits:
             and self.position_pct * self.max_open <= 100
             and 0 < self.daily_loss_pct <= 100
             and 0 <= self.min_net_bps <= 10_000
+            and 0 < self.stop_pct <= 50
         ):
             raise ValueError("Invalid risk limits")
 
@@ -52,7 +60,7 @@ def gate(
     *,
     halted: bool,
 ) -> tuple[float, str]:
-    """Return a long notional and the deciding rule. Zero means NO TRADE."""
+    """Return a notional and the deciding rule. Zero means NO TRADE."""
     if halted:
         return 0.0, "kill_switch"
     if account.equity <= 0:
@@ -62,6 +70,8 @@ def gate(
         return 0.0, "daily_loss_limit"
     if estimate.net_bps < limits.min_net_bps:
         return 0.0, "edge_below_minimum"
+    if estimate.side == "short" and estimate.contract is None:
+        return 0.0, "no_contract"
     if account.open_positions >= limits.max_open:
         return 0.0, "max_open_positions"
     return account.equity * limits.position_pct / 100, "opened"
@@ -102,6 +112,9 @@ class Journal:
                     btc REAL NOT NULL, eth REAL NOT NULL,
                     btc_trend REAL NOT NULL, eth_trend REAL NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS screened (
+                    source_id TEXT PRIMARY KEY, as_of_ms INTEGER NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS account (
                     id INTEGER PRIMARY KEY CHECK (id = 1), start_equity REAL NOT NULL
                 );
@@ -111,10 +124,19 @@ class Journal:
                 row["name"]
                 for row in db.execute("PRAGMA table_info(forecasts)")
             }
-            for column in ("control", "research", "review"):
+            for column, kind in (
+                ("control", "TEXT"),
+                ("research", "TEXT"),
+                ("review", "TEXT"),
+                ("relation", "TEXT"),
+                # NULL means long. Only shorts use the other two.
+                ("side", "TEXT"),
+                ("short", "TEXT"),
+                ("result_bps", "REAL"),
+            ):
                 if column not in present:
                     db.execute(
-                        f"ALTER TABLE forecasts ADD COLUMN {column} TEXT"
+                        f"ALTER TABLE forecasts ADD COLUMN {column} {kind}"
                     )
 
     @contextmanager
@@ -165,12 +187,15 @@ class Journal:
         day = now_ms // DAY_MS * DAY_MS
         row = db.execute(
             """
-            SELECT COALESCE(SUM(CASE WHEN state='settled'
-                       THEN notional * (move_bps - cost_bps) / 10000 END), 0),
-                   COALESCE(SUM(CASE WHEN state='settled' AND exit_ms >= ?
-                       THEN notional * (move_bps - cost_bps) / 10000 END), 0),
+            SELECT COALESCE(SUM(usd), 0),
+                   COALESCE(SUM(CASE WHEN exit_ms >= ? THEN usd END), 0),
                    COALESCE(SUM(state='pending'), 0)
-            FROM forecasts WHERE notional > 0
+            FROM (
+                SELECT state, exit_ms, CASE WHEN state='settled' THEN
+                    notional * CASE WHEN side='short' THEN result_bps
+                        ELSE move_bps - cost_bps END / 10000 END AS usd
+                FROM forecasts WHERE notional > 0
+            )
             """,
             (day,),
         ).fetchone()
@@ -205,6 +230,7 @@ class Journal:
         model: str,
         horizon_ms: int,
         cost_bps: float,
+        short_cost_bps: float = 0,
         trust: float,
         limits: RiskLimits,
         halted: bool,
@@ -217,7 +243,7 @@ class Journal:
 
         `control` is the same model's answer without web research. It is only
         scored and never influences the decision. A required review can only
-        turn a purchase into no trade. So does a missing one.
+        turn a trade into no trade. So does a missing one.
         Return None if the pair already has an unsettled forecast.
         """
         # The first full minute after the answer. Earlier prices are unusable.
@@ -253,6 +279,7 @@ class Journal:
                 "created_ms": created_ms,
                 "symbol": candidate.features.symbol,
                 "trigger": candidate.trigger,
+                "relation": candidate.relation,
                 "model": model,
                 "horizon_ms": horizon_ms,
                 "cost_bps": cost_bps,
@@ -271,6 +298,18 @@ class Journal:
                 ),
                 "notional": notional,
                 "decision": decision,
+                "side": estimate.side,
+                # Stopped shorts are priced too, to judge the reviewer.
+                "short": json.dumps(
+                    {
+                        "instrument": estimate.contract.instrument,
+                        "cost_bps": short_cost_bps,
+                        "stop_pct": limits.stop_pct,
+                    }
+                )
+                if estimate.contract
+                and decision in ("opened", "review_veto")
+                else None,
                 "features": json.dumps(asdict(candidate.features)),
                 "answer": answer.model_dump_json(),
                 "control": control.model_dump_json()
@@ -305,8 +344,14 @@ class Journal:
         self,
         price_at: Callable[[str, int], float | None],
         now_ms: int,
+        replay: Callable[[str, int, int, float], ShortResult | None]
+        | None = None,
     ) -> list[dict]:
-        """Price due forecasts. Entry and exit both come from later candles."""
+        """Price due forecasts. Entry and exit both come from later candles.
+
+        The spot price scores every forecast. `replay` prices shorts on their
+        own contract. Without it or during an outage they stay open.
+        """
         with self._connect() as db:
             due = db.execute(
                 "SELECT * FROM forecasts WHERE state='pending' AND exit_ms<=? "
@@ -324,6 +369,27 @@ class Journal:
                 missing = True
             else:
                 missing = now_ms - row["exit_ms"] >= UNPRICED_AFTER_MS
+            short = json.loads(row["short"] or "null")
+            result = None
+            if short and entry is not None and exit_ is not None:
+                if replay is None:
+                    continue
+                try:
+                    played = replay(
+                        short["instrument"],
+                        row["entry_ms"],
+                        row["exit_ms"],
+                        short["stop_pct"],
+                    )
+                except MarketError:
+                    continue
+                except UnknownContract:
+                    played, missing = None, True
+                if played is None:
+                    entry = exit_ = None
+                else:
+                    short |= asdict(played)
+                    result = played.gross_bps - short["cost_bps"]
             if entry is None or exit_ is None:
                 if not missing:
                     continue
@@ -331,11 +397,22 @@ class Journal:
             else:
                 state = "settled"
                 move = (exit_ / entry - 1) * 10_000
+                if not short:
+                    result = move - row["cost_bps"]
             with self._connect() as db:
                 changed = db.execute(
-                    "UPDATE forecasts SET state=?,entry_price=?,exit_price=?,move_bps=? "
+                    "UPDATE forecasts SET state=?,entry_price=?,exit_price=?,"
+                    "move_bps=?,short=?,result_bps=? "
                     "WHERE id=? AND state='pending'",
-                    (state, entry, exit_, move, row["id"]),
+                    (
+                        state,
+                        entry,
+                        exit_,
+                        move,
+                        json.dumps(short) if short else None,
+                        result if short else None,
+                        row["id"],
+                    ),
                 ).rowcount
             if changed:
                 results.append(
@@ -343,14 +420,32 @@ class Journal:
                         "symbol": row["symbol"],
                         "state": state,
                         "move_bps": move,
-                        "net_usd": row["notional"]
-                        * (move - row["cost_bps"])
-                        / 10_000
-                        if move is not None
+                        "net_usd": row["notional"] * result / 10_000
+                        if result is not None
                         else None,
                     }
                 )
         return results
+
+    def unscreened(self, source_ids: Sequence[str]) -> set[str]:
+        """Articles that the discovery step has not read yet."""
+        with self._connect() as db:
+            return {
+                source_id
+                for source_id in source_ids
+                if db.execute(
+                    "SELECT 1 FROM screened WHERE source_id=?",
+                    (source_id,),
+                ).fetchone()
+                is None
+            }
+
+    def mark_screened(self, source_ids: Sequence[str], now_ms: int):
+        with self._connect() as db:
+            db.executemany(
+                "INSERT INTO screened VALUES(?,?) ON CONFLICT DO NOTHING",
+                [(source_id, now_ms) for source_id in source_ids],
+            )
 
     def log_cycle(self, as_of_ms: int, status: str, detail: dict):
         with self._connect() as db:

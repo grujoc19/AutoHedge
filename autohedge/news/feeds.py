@@ -1,6 +1,7 @@
-"""Parse RSS 2.0, Atom and OKX snapshots without following links or loading entities."""
+"""Parse RSS 2.0, Atom, OKX and Bluesky snapshots without following links or loading entities."""
 
 import json
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -33,6 +34,49 @@ FEEDS = {
 ANNOUNCEMENTS = {
     "okx-listings": "Official OKX announcement, category new listings.",
     "okx-delistings": "Official OKX announcement, category delistings.",
+}
+
+
+@dataclass(frozen=True)
+class Account:
+    """A Bluesky account pinned to its permanent ID and its own domain.
+
+    A project account may only be evidence for its own asset. A reporter has
+    no asset.
+    """
+
+    did: str
+    domain: str
+    ticker: str | None
+
+
+# Accounts that prove control of the project's domain and still post.
+# Checked on 2027-01-01. Most projects have no such account.
+SOCIAL = {
+    f"bluesky:{account.domain}": account
+    for account in (
+        Account(
+            "did:plc:ykq3ambyotj7zesa7wfe6kcu", "filecoin.io", "FIL"
+        ),
+        Account("did:plc:2wqb5jjkxli4rcswpyb624xj", "fil.org", "FIL"),
+        Account(
+            "did:plc:z7q7hx2lk3s2hpzjcpxfkre4", "zfnd.org", "ZEC"
+        ),
+        Account(
+            "did:plc:bfcrw3qxmwh2bmsu4n42ukdv", "tezos.com", "XTZ"
+        ),
+        # Independent reports about hacks and fraud.
+        Account(
+            "did:plc:ugyl6syayvsrvu5w4uxtlkz4",
+            "web3isgoinggreat.com",
+            None,
+        ),
+    )
+}
+FEEDS |= {
+    feed: "https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed"
+    f"?actor={account.did}&filter=posts_no_replies&limit=30"
+    for feed, account in SOCIAL.items()
 }
 
 
@@ -205,6 +249,76 @@ def _parse_okx(
     return items, skipped
 
 
+def _parse_bluesky(
+    feed: str, data: bytes, received_at: datetime
+) -> tuple[list[NewsItem], int]:
+    """The account's own words only, without reposts, replies or quotes."""
+    account = SOCIAL[feed]
+    try:
+        entries = json.loads(data)["feed"]
+        if not isinstance(entries, list):
+            raise TypeError("Expected a list")
+    except (
+        ValueError,
+        KeyError,
+        TypeError,
+        RecursionError,
+    ) as exc:
+        raise ValueError("Invalid posts") from exc
+    items = []
+    skipped = 0
+    for entry in entries:
+        try:
+            if "reason" in entry or "reply" in entry:
+                continue
+            post, author = entry["post"], entry["post"]["author"]
+            # Bluesky reports another handle once the domain no longer
+            # confirms the account.
+            if (
+                author["did"] != account.did
+                or author["handle"] != account.domain
+            ):
+                raise ValueError("Unexpected author")
+            if post.get("labels") or author.get("labels"):
+                raise ValueError("Moderated")
+            key = re.fullmatch(
+                rf"at://{re.escape(account.did)}/app\.bsky\.feed\.post/"
+                r"([A-Za-z0-9._~-]{1,64})",
+                post["uri"],
+            )
+            title = " ".join(post["record"]["text"].split())
+            # The author chooses the first time. It can only make a post older.
+            published = min(
+                _publication(post["record"]["createdAt"]),
+                _publication(post["indexedAt"]),
+            )
+            if not key or not title or published > received_at:
+                raise ValueError("Unusable post")
+        except (
+            ValueError,
+            KeyError,
+            TypeError,
+            AttributeError,
+            OverflowError,
+        ):
+            skipped += 1
+            continue
+        link = f"https://bsky.app/profile/{account.did}/post/{key[1]}"
+        items.append(
+            NewsItem(
+                _source_id(feed, link, None, title, published),
+                feed,
+                post["uri"],
+                link,
+                title,
+                f"Bluesky post by the verified owner of {account.domain}.",
+                published,
+                received_at,
+            )
+        )
+    return items, skipped
+
+
 def parse_feed(
     feed: str, data: bytes, received_at: datetime
 ) -> tuple[list[NewsItem], int]:
@@ -214,6 +328,8 @@ def parse_feed(
     received_at = received_at.astimezone(timezone.utc)
     if feed in ANNOUNCEMENTS:
         return _parse_okx(feed, data, received_at)
+    if feed in SOCIAL:
+        return _parse_bluesky(feed, data, received_at)
     try:
         root = ElementTree.fromstring(data, forbid_dtd=True)
     except (DefusedXmlException, ParseError, LookupError) as exc:
